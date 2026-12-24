@@ -600,23 +600,34 @@ void flipIfGreaterOrEqual(std::string regToFlip, std::string regToCheck, int che
     x(regToFlip);
 }
 
-// Set a blank register to i if another register is in the ith range (inclusive), assuming the ranges 
-// don't overlap, otherwise leaving it as zero
-void setValFromRangesTC(std::string regToSet, std::string regToCheck, const std::vector<std::pair<int, int>>& ranges) {
+// Convert to how a value is stored in a register, given its base and scale. If it's between two 
+// values then this rounds up, so (register < val) is the same as (stored < toStored(val))
+int toStored(const std::string& reg, int val) {
+    return std::ceil(double(val - qubitList[reg].base) / qubitList[reg].scale);
+}
+
+// Flip a register if another register (unsigned) is within some range (inclusive)
+void flipIfInRange(std::string regToFlip, std::string regToCheck, int minVal, int maxVal) {
+    flipIfLessCore(regToFlip, regToCheck, toStored(regToCheck, minVal), false);
+    flipIfLessCore(regToFlip, regToCheck, toStored(regToCheck, maxVal+1), false);
+}
+
+// Set a blank register to i if another register (unsigned) is in the ith range (inclusive), assuming 
+// the ranges don't overlap, otherwise leaving it as zero
+void setValFromRanges(std::string regToSet, std::string regToCheck, const std::vector<std::pair<int, int>>& ranges) {
 
     // Being in a range is the same as being less than the end xor being less than the start, so 
     // when the end of one range is the start of the next we only need to do one comparison
-    std::map<long, int> toFlip;
+    std::map<int, int> toFlip;
     for (size_t i = 0; i < ranges.size(); i++) {
         toFlip[ranges[i].first] ^= i;
-        toFlip[long(ranges[i].second)+1] ^= i;
+        toFlip[ranges[i].second+1] ^= i;
     }
     for (auto const& [limit, val] : toFlip) {
         if (val != 0) {
-            flipIfLessCore(qubitsForValue(regToSet, val), regToCheck, limit, true);
+            flipIfLessCore(qubitsForValue(regToSet, val), regToCheck, toStored(regToCheck, limit), false);
         }
     }
-
 }
 
 // Flip a register if a value is negative
@@ -850,6 +861,82 @@ void addTC(std::string reg1, std::string reg2) {
 void addIf(std::string reg1, std::string reg2, std::string control) {
     checkSameSize(reg1, reg2);
     addCore(lowToHighSigned(reg2), lowToHigh(reg1), lowToHigh(control), true);
+}
+
+// Combine the qubits of several registers
+static std::vector<int> allQubits(const std::vector<std::string>& regs) {
+    std::vector<int> qubits;
+    for (auto& reg : regs) {
+        qubits = join(qubits, lowToHigh(reg));
+    }
+    return qubits;
+}
+
+// Given a register, add a fixed value to it if several registers are all ones
+void addIfAnd(std::string reg, int val, std::vector<std::string> regsToCheck) {
+    addCore(lowToHigh(reg), val, allQubits(regsToCheck));
+}
+
+// Given two registers, add the latter (signed, can be smaller) to the former if several registers 
+// are all ones
+void addIfAnd(std::string reg1, std::string reg2, std::vector<std::string> regsToCheck) {
+    addCore(lowToHighSigned(reg2), lowToHigh(reg1), allQubits(regsToCheck), true);
+}
+void subtractIfAnd(std::string reg1, std::string reg2, std::vector<std::string> regsToCheck) {
+    subtractCore(lowToHighSigned(reg2), lowToHigh(reg1), allQubits(regsToCheck), true);
+}
+
+// Given two registers, subtract the actual value of the latter (i.e. including base and scale)
+void subtractStored(std::string reg1, std::string reg2) {
+    int shift = std::round(std::log2(qubitList[reg2].scale));
+    if ((1 << shift) != qubitList[reg2].scale) {
+        std::cout << "ERROR: Scale of " << reg2 << " is not a power of two" << std::endl;
+        exit(1);
+    }
+    std::vector<int> b = afterFirst(lowToHigh(reg1), shift);
+    std::vector<int> a = lowToHigh(reg2);
+    subtractCore(firstFew(a, std::min(a.size(), b.size())), b, {});
+    subtract(reg1, qubitList[reg2].base);
+}
+
+// Multiply an unsigned register by an int, adding to a second which can be any size
+void multiplyAddUnsigned(std::string reg1, int val, std::string reg2) {
+    std::vector<int> a = lowToHigh(reg1);
+    std::vector<int> result = lowToHigh(reg2);
+    int n = result.size();
+    std::vector<int> digits = toSignedDigits(val, n);
+    for (int i = 0; i < n; i++) {
+        std::vector<int> aPart = firstFew(a, std::min(int(a.size()), n-i));
+        if (digits[i] == 1) {
+            addCore(aPart, afterFirst(result, i), {});
+        } else if (digits[i] == -1) {
+            subtractCore(aPart, afterFirst(result, i), {});
+        }
+    }
+}
+
+// Multiply the lowest bits of two registers (both signed) and an int, adding to a third. The third
+// can be any size, with overflow being ignored
+void multiplyAddLow(std::string reg1, int bits1, std::string reg2, int bits2, int val, std::string reg3) {
+    std::vector<int> a = firstFew(lowToHigh(reg1), bits1);
+    std::vector<int> b = firstFew(lowToHigh(reg2), bits2);
+    std::vector<int> result = lowToHigh(reg3);
+    int n = result.size();
+    std::vector<int> digits = toSignedDigits(val, n);
+    for (int i = 0; i < bits2; i++) {
+        for (int j = 0; i+j < n; j++) {
+
+            // The top bit of a signed number counts as negative
+            int sign = (i == bits2-1) ? -digits[j] : digits[j];
+            std::vector<int> aPart = firstFew(a, std::min(bits1, n-i-j));
+            if (sign == 1) {
+                addCore(aPart, afterFirst(result, i+j), {b[i]}, true);
+            } else if (sign == -1) {
+                subtractCore(aPart, afterFirst(result, i+j), {b[i]}, true);
+            }
+
+        }
+    }
 }
 
 // Given two registers, add the smaller latter to the former, assuming the rest is zero
@@ -1213,8 +1300,8 @@ int clear(std::string regToDelete) {
     }
     for (int i = 0; i < qubitList[regToDelete].amount; i++) {
         swap(qubitList[regToDelete].start + i, qubitList["garbage"].start + numInUse + i);
-        qubitList["garbage"].used[numInUse + i] = true;
     }
+    setGarbageUsed(numInUse + qubitList[regToDelete].amount);
     return qubitList["garbage"].start + numInUse;
 }
 
@@ -1227,9 +1314,33 @@ int clearIf(std::string regToDelete, std::string regToCheck) {
     }
     for (int i = 0; i < qubitList[regToDelete].amount; i++) {
         cswap(regToCheck, qubitList[regToDelete].start + i, qubitList["garbage"].start + numInUse + i);
-        qubitList["garbage"].used[numInUse + i] = true;
     }
+    setGarbageUsed(numInUse + qubitList[regToDelete].amount);
     return qubitList["garbage"].start + numInUse;
+}
+
+// Get some garbage qubits as a register, for things that can be put there directly
+std::string garbageLock(int numRequired) {
+    int numInUse = countUsed("garbage");
+    if (numInUse + numRequired > qubitList["garbage"].amount) {
+        std::cout << "ERROR: Garbage register overflow " << numInUse + numRequired << " / " << qubitList["garbage"].amount << std::endl;
+        exit(1);
+    }
+    setGarbageUsed(numInUse + numRequired);
+    return subreg("garbage", numInUse, numInUse + numRequired);
+}
+
+// How much garbage has been used. This can be set back to an earlier value so that things which never 
+// both happen in the same frame can use the same qubits
+int getGarbageUsed() {
+    return countUsed("garbage");
+}
+void setGarbageUsed(int numUsed) {
+    std::vector<bool>& used = qubitList["garbage"].used;
+    for (size_t i = 0; i < used.size(); i++) {
+        used[i] = int(i) < numUsed;
+    }
+    peakGarbageUsed = std::max(peakGarbageUsed, numUsed);
 }
 
 // ------------------------------------------
@@ -1308,19 +1419,20 @@ std::vector<int> qubitsForValue(std::string reg, int val) {
     return qubits;
 }
 
-// Take the cosine and sine of an angle, each put in two registers shifted by some number of bits
-void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int extraBits, std::string cosReg2, std::string sinReg2, int extraBits2) {
+// Take the cosine and/or sine of an angle, each shifted by some number of bits. Either register can 
+// be empty, and doing this again sets them back to zero
+void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int extraBits) {
     std::vector<std::vector<int>> toFlip(361);
-    auto addToTable = [&](std::string reg, int i, double val, int extra) {
-        std::vector<int> qubits = qubitsForValue(reg, int(pow(2, extra)*val));
-        toFlip[i].insert(toFlip[i].end(), qubits.begin(), qubits.end());
+    auto addToTable = [&](const std::string& reg, int i, double val) {
+        if (reg != "") {
+            std::vector<int> qubits = qubitsForValue(reg, int(pow(2, extraBits)*val));
+            toFlip[i].insert(toFlip[i].end(), qubits.begin(), qubits.end());
+        }
     };
     for (int i = 0; i < 361; i++) {
         double angleRad = i * M_PI / 180.0;
-        addToTable(cosReg, i, cos(angleRad), extraBits);
-        addToTable(sinReg, i, sin(angleRad), extraBits);
-        addToTable(cosReg2, i, cos(angleRad), extraBits2);
-        addToTable(sinReg2, i, sin(angleRad), extraBits2);
+        addToTable(cosReg, i, cos(angleRad));
+        addToTable(sinReg, i, sin(angleRad));
     }
     flipFromTable(angle, toFlip);
 }
@@ -1333,15 +1445,18 @@ void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int
 void flipWithChance(std::string reg, double prob) {
 
     // Add random x gates to the random register
+    std::vector<int> toInvert;
     for (int i = 0; i < qubitList["random"].amount; i++) {
         if (rand() % 2) {
-            x(qubitList["random"].start + i);
+            toInvert.push_back(qubitList["random"].start + i);
         }
     }
+    x(toInvert);
 
     // Compare the random register to the probability
     int compareInt = int(prob * pow(2, qubitList["random"].amount) - pow(2, qubitList["random"].amount - 1));
     flipIfLessOrEqualTC(reg, "random", compareInt);
+    x(toInvert);
 
 }
 

@@ -45,56 +45,49 @@ int main(int argc, char** argv) {
         }
     }
 
+    // If we're not doing the drawing then there's no need for any sprites
+    bool drawSprites = renderOnQubits && !simpleRooms;
+
     // Sprite loading
-    if (!simpleRooms) {
+    if (drawSprites) {
         for (auto enemyType : enemyTypes) {
             for (int i=1; i<=maxSpriteHeight; i++) {
                 loadPPMSheet("sprites/"+enemyType+"/"+enemyType+"-"+std::to_string(i)+".ppm", enemyType+"-"+std::to_string(i), i, i, 1);
             }
         }
     }
-    for (int i=1; i<=8; i++) {
-        loadPPM("sprites/weapons/fists/fists" + std::to_string(i) + ".ppm", "fists-" + std::to_string(i));
+    if (renderOnQubits) {
+        for (int i=1; i<=8; i++) {
+            loadPPM("sprites/weapons/fists/fists" + std::to_string(i) + ".ppm", "fists-" + std::to_string(i));
+        }
+        for (int i=1; i<=8; i++) {
+            loadPPM("sprites/weapons/pistol/pistol" + std::to_string(i) + ".ppm", "pistol-" + std::to_string(i));
+        }
+        loadPPM("sprites/ui/intro.ppm", "intro");
+        loadPPM("sprites/ui/death.ppm", "death");
+        loadPPM("sprites/ui/endings/ending1.ppm", "ending1");
+        loadPPM("sprites/ui/endings/ending2.ppm", "ending2");
+        loadPPM("sprites/ui/endings/ending3.ppm", "ending3");
+        loadPPM("sprites/ui/endings/ending4.ppm", "ending4");
+        loadPPM("sprites/ui/ui.ppm", "ui");
+        loadPPMSheet("sprites/numbers/numbers.ppm", "numbers", 20, 20, 1);
     }
-    for (int i=1; i<=8; i++) {
-        loadPPM("sprites/weapons/pistol/pistol" + std::to_string(i) + ".ppm", "pistol-" + std::to_string(i));
-    }
-    loadPPM("sprites/ui/intro.ppm", "intro");
-    loadPPM("sprites/ui/death.ppm", "death");
-    loadPPM("sprites/ui/endings/ending1.ppm", "ending1");
-    loadPPM("sprites/ui/endings/ending2.ppm", "ending2");
-    loadPPM("sprites/ui/endings/ending3.ppm", "ending3");
-    loadPPM("sprites/ui/endings/ending4.ppm", "ending4");
-    loadPPM("sprites/ui/ui.ppm", "ui");
-    loadPPMSheet("sprites/numbers/numbers.ppm", "numbers", 20, 20, 1);
-    if (pickupsExist && !simpleRooms) {
+    if (pickupsExist && drawSprites) {
         for (int i=1; i<=maxSpriteHeight; i++) {
             loadPPMSheet("sprites/pickups/pickups-"+std::to_string(i)+".ppm", "pickups-"+std::to_string(i), i, i, 1);
         }
     }
     finishSection("sprite loading");
 
-    // Checking for multiple key presses
-    std::string leftAndNotAlt = ancillaLock(1, "ancillaLeftAndNotAlt");
-    std::string rightAndNotAlt = ancillaLock(1, "ancillaRightAndNotAlt");
-    std::string leftAndAlt = ancillaLock(1, "ancillaLeftAndAlt");
-    std::string rightAndAlt = ancillaLock(1, "ancillaRightAndAlt");
-    int recAlt = startRecording();
-    flipIfAnd(leftAndAlt, {"inputLeft", "inputAlt"});
-    flipIfAnd(rightAndAlt, {"inputRight", "inputAlt"});
-    x("inputAlt");
-    flipIfAnd(leftAndNotAlt, {"inputLeft", "inputAlt"});
-    flipIfAnd(rightAndNotAlt, {"inputRight", "inputAlt"});
-    x("inputAlt");
-    stopRecording(recAlt);
-    finishSection("multiple key presses");
-
-    // Ancilla definition that needs to be before main
+    // Ancilla definitions that need to be before main
     std::string screenCheck = ancillaLock(1, "ancillaScreenCheck");
+    lockRoomFlags();
 
     // Function/gate defs
-    functionRenderLine();
-    if (!simpleRooms) {
+    if (renderOnQubits) {
+        functionRenderLine();
+    }
+    if (drawSprites) {
         for (auto enemyType : enemyTypes) {
             std::cout << "creating function for enemy type " << enemyType << std::endl;
             functionRenderEnemy(enemyType, "enemyDrawX", "enemyDrawY", "enemyDrawZ", {0,maxFrame,0,maxAction});
@@ -105,125 +98,130 @@ int main(int argc, char** argv) {
     }
     finishSection("function defs");
 
-    // Wrap the intro in a function
-    beginSubroutine("intro");
-        beginMainOnly();
-            drawSprite("intro", 0, 0);
-        endMainOnly();
-    endSubroutine();
+    if (renderOnQubits) {
 
-    // Wrap the death screen in a function
-    beginSubroutine("death");
-        beginMainOnly();
-            //outputReg("drawing death screen", "ancillaScreenCheck", "binary");
-            drawSprite("death", 0, 0);
-        endMainOnly();
-    endSubroutine();
+        // Wrap the intro in a function
+        beginSubroutine("intro");
+            beginMainOnly();
+                drawSprite("intro", 0, 0);
+            endMainOnly();
+        endSubroutine();
 
-    // Wrap the ending in a function
-    beginSubroutine("ending");
-        beginMainOnly();
+        // Wrap the death screen in a function
+        beginSubroutine("death");
+            beginMainOnly();
+                //outputReg("drawing death screen", "ancillaScreenCheck", "binary");
+                drawSprite("death", 0, 0);
+            endMainOnly();
+        endSubroutine();
 
-            // Pick one of the endings at "random"
-            std::string ancillaEnding = ancillaLock(1);
-            //outputReg("playerX = ", "playerX", "binary");
-            //outputReg("playerY = ", "playerY", "binary");
-            std::string rand1 = subreg("playerX", qubitList["playerX"].amount-1, qubitList["playerX"].amount);
-            std::string rand2 = subreg("playerY", qubitList["playerY"].amount-1, qubitList["playerY"].amount);
-            //outputReg("rand1 = ", rand1, "binary");
-            //outputReg("rand2 = ", rand2, "binary");
+        // Wrap the ending in a function
+        beginSubroutine("ending");
+            beginMainOnly();
 
-            // Ending 11
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            drawSprite("ending1", 0, 0, ancillaEnding);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
+                // Pick one of the endings at "random"
+                std::string ancillaEnding = ancillaLock(1);
+                //outputReg("playerX = ", "playerX", "binary");
+                //outputReg("playerY = ", "playerY", "binary");
+                std::string rand1 = subreg("playerX", qubitList["playerX"].amount-1, qubitList["playerX"].amount);
+                std::string rand2 = subreg("playerY", qubitList["playerY"].amount-1, qubitList["playerY"].amount);
+                //outputReg("rand1 = ", rand1, "binary");
+                //outputReg("rand2 = ", rand2, "binary");
 
-            // Ending 01
-            x(rand1);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            drawSprite("ending2", 0, 0, ancillaEnding);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            x(rand1);
+                // Ending 11
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                drawSprite("ending1", 0, 0, ancillaEnding);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
 
-            // Ending 10
-            x(rand2);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            drawSprite("ending3", 0, 0, ancillaEnding);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            x(rand2);
+                // Ending 01
+                x(rand1);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                drawSprite("ending2", 0, 0, ancillaEnding);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                x(rand1);
 
-            // Ending 00
-            x(rand1);
-            x(rand2);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            drawSprite("ending4", 0, 0, ancillaEnding);
-            flipIfAnd(ancillaEnding, {rand1, rand2});
-            x(rand2);
-            x(rand1);
+                // Ending 10
+                x(rand2);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                drawSprite("ending3", 0, 0, ancillaEnding);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                x(rand2);
 
-            // Free the ancilla
-            ancillaFree(ancillaEnding);
+                // Ending 00
+                x(rand1);
+                x(rand2);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                drawSprite("ending4", 0, 0, ancillaEnding);
+                flipIfAnd(ancillaEnding, {rand1, rand2});
+                x(rand2);
+                x(rand1);
 
-        endMainOnly();
-    endSubroutine();
+                // Free the ancilla
+                ancillaFree(ancillaEnding);
 
-    // Subroutine to reverse the movement
-    startPeakAncilla();
-    beginSubroutine("reverseMovement");
-        for (int i=0; i<moveSpeed; i++) {
-            addIf("playerX", "sinThetaSmall", "inputUp");
-            subtractIf("playerY", "cosThetaSmall", "inputUp");
-            subtractIf("playerX", "sinThetaSmall", "inputDown");
-            addIf("playerY", "cosThetaSmall", "inputDown");
-            addIf("playerY", "sinThetaSmall", leftAndAlt);
-            addIf("playerX", "cosThetaSmall", leftAndAlt);
-            subtractIf("playerY", "sinThetaSmall", rightAndAlt);
-            subtractIf("playerX", "cosThetaSmall", rightAndAlt);
-        }
-    endSubroutine();
-    stopPeakAncilla();
-    ancillaReserve("reverseMovement");
+            endMainOnly();
+        endSubroutine();
+
+    }
+
+    // The movement, including checking for any walls
+    functionMovement(level);
+    std::string hasFired = garbageLock(1);
 
     // For each room, create the function and then run if them if inside
     for (size_t i=0; i<level.size(); i++) {
         std::cout << "Generating render function for room with id " << level[i].id << " at loc " << i << std::endl;
-        functionRenderRoom(level[i]);
+        if (renderOnQubits) {
+            functionRenderRoom(level[i]);
+        }
     }
-    functionRoomLogic(level);
+    functionRoomLogic(level, hasFired);
 
     // Wrap main in a function
     beginSubroutine("main");
 
-        // Turning
-        for (int i=0; i<turnSpeed; i++) {
-            addWrappedIf("playerAngle", 1, leftAndNotAlt, 0, 361);
-            subtractWrappedIf("playerAngle", 1, rightAndNotAlt, 0, 361);
+        // Turning, as long as alt isn't pressed
+        std::string shouldTurn = ancillaLock(1, "ancillaShouldTurn");
+        for (std::string key : {"inputLeft", "inputRight"}) {
+            x("inputAlt");
+            flipIfAnd(shouldTurn, {key, "inputAlt"});
+            for (int i=0; i<turnSpeed; i++) {
+                if (key == "inputLeft") {
+                    addWrappedIf("playerAngle", 1, shouldTurn, 0, 361);
+                } else {
+                    subtractWrappedIf("playerAngle", 1, shouldTurn, 0, 361);
+                }
+            }
+            flipIfAnd(shouldTurn, {key, "inputAlt"});
+            x("inputAlt");
         }
+        ancillaFree(shouldTurn);
         finishSection("turning");
 
-        // Update the cos and sin of the angle
-        setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift, "cosThetaSmall", "sinThetaSmall", leftShiftSmall);
-        finishSection("sin and cos calc");
-
         // Movement
-        for (int i=0; i<moveSpeed; i++) {
-            subtractIf("playerX", "sinThetaSmall", "inputUp");
-            addIf("playerY", "cosThetaSmall", "inputUp");
-            addIf("playerX", "sinThetaSmall", "inputDown");
-            subtractIf("playerY", "cosThetaSmall", "inputDown");
-            subtractIf("playerY", "sinThetaSmall", leftAndAlt);
-            subtractIf("playerX", "cosThetaSmall", leftAndAlt);
-            addIf("playerY", "sinThetaSmall", rightAndAlt);
-            addIf("playerX", "cosThetaSmall", rightAndAlt);
-        }
+        callSubroutine("movement");
         finishSection("movement");
+
+        // If drawing, this is needed by everything. The logic otherwise does this only when needed
+        if (renderOnQubits) {
+            setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift);
+            finishSection("sin and cos calc");
+        }
 
         // Head bob
         std::string someMovement = ancillaLock(1);
-        flipIfOr(someMovement, {"inputUp", "inputDown", leftAndAlt, rightAndAlt});
+        std::string leftOrRight = ancillaLock(1);
+        std::string isStrafing = ancillaLock(1);
+        int recBob = startRecording();
+        flipIfOr(leftOrRight, {"inputLeft", "inputRight"});
+        flipIfAnd(isStrafing, {leftOrRight, "inputAlt"});
+        flipIfOr(someMovement, {"inputUp", "inputDown", isStrafing});
+        stopRecording(recBob);
         addIf("headBob", 1, someMovement);
-        flipIfOr(someMovement, {"inputUp", "inputDown", leftAndAlt, rightAndAlt});
+        uncomputeRecording(recBob);
         ancillaFree(someMovement);
+        ancillaFree(leftOrRight);
+        ancillaFree(isStrafing);
 
         // Debug output
         if (debugRender) {
@@ -231,124 +229,156 @@ int main(int argc, char** argv) {
             outputReg("playerAngle = ", "playerAngle", "denary");
             outputReg("playerX = ", "playerX", "denaryTC");
             outputReg("playerY = ", "playerY", "denaryTC");
-            outputReg("playerZ = ", "playerZ", "denaryTC");
+            if (renderOnQubits) {
+                outputReg("playerZ = ", "playerZ", "denaryTC");
+            }
         }
 
-        // Weapon frame update
-        int maxVal = std::pow(2, qubitList["weaponFrame"].amount)-1;
-        std::string ancillaWeaponFrame = ancillaLock(1, "ancillaWeaponFrame");
-        flipIfEqual(ancillaWeaponFrame, "weaponFrame", maxVal);
-        clearIf("weaponFrameS", ancillaWeaponFrame);
-        cx(ancillaWeaponFrame, "weaponFrameS");
-        flipIfEqual(ancillaWeaponFrame, "weaponFrame", maxVal);
-        ancillaFree(ancillaWeaponFrame);
-        clearIf("weaponFrameI", "weaponFrameS");
-        addIf("weaponFrame", 1, "weaponFrameS");
+        // Weapon frame update. The animation only runs if weaponFrameI is on, which is turned off once
+        // it's back to the first frame
+        std::string animationEnded = garbageLock(1);
+        flipIfEqual(animationEnded, "weaponFrame", (1 << qubitList["weaponFrame"].amount) - 1);
         addIf("weaponFrame", 1, "weaponFrameI");
-        //outputReg("weaponFrame = ", "weaponFrame", "denary");
-        //outputReg("weaponFrameI = ", "weaponFrameI", "binary");
-        //outputReg("weaponFrameS = ", "weaponFrameS", "binary");
-        clear("weaponFrameS");
+        flipIf("weaponFrameI", animationEnded);
 
         // Change weapon
         std::string shouldClear = ancillaLock(1, "ancillaShouldClearWeapon");
-        std::string ancillaBinaryShotgun = ancillaLock(1, "ancillaBinaryShotgun");
-        std::string switchToFist = ancillaLock(1, "ancillaSwitchToFirst");
         std::string switchToPistol = ancillaLock(1, "ancillaSwitchToPistol");
-        std::string switchToShotgun = ancillaLock(1, "ancillaSwitchToShotgun");
+        std::string ancillaBinaryShotgun = "";
+        std::string switchToShotgun = "";
         int recWeapon = startRecording();
-        flipIfAnd(ancillaBinaryShotgun, {"hasShotgun", "input3"});
-        flipIfOr(shouldClear, {"input1", "input2", ancillaBinaryShotgun});
-        flipIfAnd(switchToFist, {"input1"});
         x("input1");
         flipIfAnd(switchToPistol, {"input1", "input2"});
-        x("input2");
-        flipIfAnd(switchToShotgun, {"input1", "input2", ancillaBinaryShotgun});
-        x("input2");
         x("input1");
+        if (hasRegister("hasShotgun")) {
+            ancillaBinaryShotgun = ancillaLock(1, "ancillaBinaryShotgun");
+            switchToShotgun = ancillaLock(1, "ancillaSwitchToShotgun");
+            flipIfAnd(ancillaBinaryShotgun, {"hasShotgun", "input3"});
+            x(std::vector<std::string>{"input1", "input2"});
+            flipIfAnd(switchToShotgun, {"input1", "input2", ancillaBinaryShotgun});
+            x(std::vector<std::string>{"input1", "input2"});
+            flipIfOr(shouldClear, {"input1", "input2", ancillaBinaryShotgun});
+        } else {
+            flipIfOr(shouldClear, {"input1", "input2"});
+        }
         stopRecording(recWeapon);
         clearIf("currentWeapon", shouldClear);
-        setValIf("currentWeapon", 0, switchToFist);
         setValIf("currentWeapon", 1, switchToPistol);
-        setValIf("currentWeapon", 2, switchToShotgun);
+        if (hasRegister("hasShotgun")) {
+            setValIf("currentWeapon", 2, switchToShotgun);
+        }
         uncomputeRecording(recWeapon);
-        ancillaFree(ancillaBinaryShotgun);
         ancillaFree(shouldClear);
-        ancillaFree(switchToFist);
         ancillaFree(switchToPistol);
-        ancillaFree(switchToShotgun);
+        if (hasRegister("hasShotgun")) {
+            ancillaFree(ancillaBinaryShotgun);
+            ancillaFree(switchToShotgun);
+        }
         finishSection("weapon swapping");
 
-        // For each room, create the function and then run if them if inside
+        // If we shot, start the animation
+        std::string weaponCorrect = ancillaLock(1, "weaponCorrect");
+        std::string frameIsNew = ancillaLock(1, "frameIsNew");
+        std::string frameIsGood = ancillaLock(1, "frameIsGood");
+        std::string noAmmo = ancillaLock(1, "noAmmo");
+        int recShoot = startRecording();
+        flipIfEqual(frameIsNew, "weaponFrame", 0);
+        flipIfEqual(frameIsGood, "weaponFrame", 1);
+        flipIfEqual(noAmmo, "ammoBullets", 0);
+        x(noAmmo);
+        stopRecording(recShoot);
+        flipIfEqual(weaponCorrect, "currentWeapon", 0);
+        flipIfAnd("weaponFrameI", {"inputCtrl", frameIsNew, weaponCorrect});
+        flipIfEqual(weaponCorrect, "currentWeapon", 0);
+        flipIfEqual(weaponCorrect, "currentWeapon", 1);
+        flipIfAnd("weaponFrameI", {"inputCtrl", frameIsNew, weaponCorrect, noAmmo});
+
+        // On the next frame of the animation, actually fire. We need to keep this since if there's no 
+        // ammo left then we couldn't tell if this was the last shot
+        flipIfAnd(hasFired, {"inputCtrl", frameIsGood, weaponCorrect, noAmmo});
+        flipIfEqual(weaponCorrect, "currentWeapon", 1);
+        uncomputeRecording(recShoot);
+        subtractIf("ammoBullets", 1, hasFired);
+        ancillaFree(weaponCorrect);
+        ancillaFree(frameIsNew);
+        ancillaFree(frameIsGood);
+        ancillaFree(noAmmo);
+        finishSection("shooting");
+
+        // For each room, run it if inside
         for (size_t i=0; i<level.size(); i++) {
             std::cout << "Processing room with id " << level[i].id << " at loc " << i << std::endl;
             processRoomIfInside(level[i]);
         }
         finishSection("room drawing and logic");
 
-        // Check if the player's health is negative
-        //outputReg("health = ", "health", "denary");
-        std::string ancillaBinaryHealth = ancillaLock(1);
-        flipIfGreaterOrEqual(ancillaBinaryHealth, "health", 300);
-        //outputReg("ancillaBinaryHealth = ", ancillaBinaryHealth, "binary");
-        clearIf("hasDied", ancillaBinaryHealth);
-        cx(ancillaBinaryHealth, "hasDied");
-        flipIfGreaterOrEqual(ancillaBinaryHealth, "health", 300);
-        ancillaFree(ancillaBinaryHealth);
-
-        // Make sure the player's armour is at least 0
-        std::string ancillaBinaryArmor = ancillaLock(1);
-        flipIfGreaterOrEqual(ancillaBinaryArmor, "armor", 300);
-        //outputReg("armor = ", "armor", "denary");
-        //outputReg("ancillaBinaryArmor = ", ancillaBinaryArmor, "binary");
-        clearIf("armor", ancillaBinaryArmor);
-        clear(ancillaBinaryArmor);
-        ancillaFree(ancillaBinaryArmor);
+        // Make sure the player's armor is at least 0. If it's negative then the upper bits are all one, 
+        // whilst the lower bits are never all zero so can be used to put the ancilla back to zero
+        int armorSize = 1 << qubitList["armor"].amount;
+        int lowBits = 1;
+        while ((1 << lowBits) <= qubitList["armor"].maxLoss) {
+            lowBits++;
+        }
+        std::string armorIsNeg = ancillaLock(1, "ancillaArmorIsNeg");
+        std::string armorHigh = subreg("armor", 0, qubitList["armor"].amount-lowBits);
+        std::string armorLow = subreg("armor", qubitList["armor"].amount-lowBits, qubitList["armor"].amount);
+        flipIfGreaterOrEqual(armorIsNeg, "armor", armorSize - qubitList["armor"].maxLoss);
+        flipIf(armorHigh, armorIsNeg);
+        std::string oldArmor = garbageLock(lowBits);
+        for (int i=0; i<lowBits; i++) {
+            cswap(armorIsNeg, qubitList[armorLow].start+i, qubitList[oldArmor].start+i);
+        }
+        flipIfOr(armorIsNeg, {oldArmor});
+        ancillaFree(armorIsNeg);
 
         // All static draw calls on the main core
-        beginMainOnly();
+        if (renderOnQubits) {
+            beginMainOnly();
 
-            // Draw the weapon
-            std::string ancillaBinaryWeaponDraw = ancillaLock(1);
-            std::string ancillaWeaponFrameCheck = ancillaLock(1);
-            std::string ancillaWeaponOverall = ancillaLock(1);
-            flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 0);
-            for (int i=1; i<=8; i++) {
-                flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
-                flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
-                drawSprite("fists-"+std::to_string(i), 105, 126, ancillaWeaponOverall);
-                flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
-                flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
-            }
-            flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 0);
-            flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 1);
-            for (int i=1; i<=8; i++) {
-                flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
-                flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
-                drawSprite("pistol-"+std::to_string(i), 135, 101, ancillaWeaponOverall);
-                flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
-                flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
-            }
-            flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 1);
-            ancillaFree(ancillaBinaryWeaponDraw);
-            ancillaFree(ancillaWeaponFrameCheck);
-            ancillaFree(ancillaWeaponOverall);
-            finishSection("weapon drawing");
+                // Draw the weapon
+                std::string ancillaBinaryWeaponDraw = ancillaLock(1);
+                std::string ancillaWeaponFrameCheck = ancillaLock(1);
+                std::string ancillaWeaponOverall = ancillaLock(1);
+                flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 0);
+                for (int i=1; i<=8; i++) {
+                    flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
+                    flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
+                    drawSprite("fists-"+std::to_string(i), 105, 126, ancillaWeaponOverall);
+                    flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
+                    flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
+                }
+                flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 0);
+                flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 1);
+                for (int i=1; i<=8; i++) {
+                    flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
+                    flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
+                    drawSprite("pistol-"+std::to_string(i), 135, 101, ancillaWeaponOverall);
+                    flipIfAnd(ancillaWeaponOverall, {ancillaBinaryWeaponDraw, ancillaWeaponFrameCheck});
+                    flipIfEqual(ancillaWeaponFrameCheck, "weaponFrame", i-1);
+                }
+                flipIfEqual(ancillaBinaryWeaponDraw, "currentWeapon", 1);
+                ancillaFree(ancillaBinaryWeaponDraw);
+                ancillaFree(ancillaWeaponFrameCheck);
+                ancillaFree(ancillaWeaponOverall);
+                finishSection("weapon drawing");
 
-            // Draw the ui
-            drawSprite("ui", 0, 169);
-            drawNumber("ammoBullets", 37, 169, true);  
-            drawNumber("health", 72, 169, true);
-            drawNumber("armor", 170, 169, true);
-            drawNumber("ammoBullets", 235, 166, false);
-            drawNumber("ammoShells", 235, 172, false);
-            finishSection("ui");
+                // Draw the ui
+                drawSprite("ui", 0, 169);
+                drawNumber("ammoBullets", 37, 169, true);  
+                drawNumber("health", 72, 169, true);
+                drawNumber("armor", 170, 169, true);
+                drawNumber("ammoBullets", 235, 166, false);
+                drawNumber("ammoShells", 235, 172, false);
+                finishSection("ui");
 
-        endMainOnly();
+            endMainOnly();
+        }
 
         // Uncompute the cos and sin of the angle
-        setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift, "cosThetaSmall", "sinThetaSmall", leftShiftSmall);
-        finishSection("cos sin uncompute");
+        if (renderOnQubits) {
+            setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift);
+            finishSection("cos sin uncompute");
+        }
 
     endSubroutine();
 
@@ -357,30 +387,30 @@ int main(int argc, char** argv) {
     flipIf("postIntro", "inputSpace");
 
     // Finish if we've ever pressed the elevator button
-    clearIf("postMain", "elevatorPressed");
     flipIf("postMain", "elevatorPressed");
 
-    // Finish if we've ever died
-    clearIf("postLife", "hasDied");
-    flipIf("postLife", "hasDied");
+    // Finish if we've ever died, i.e. if the health is negative
+    flipIfGreaterOrEqual("postLife", "health", (1 << qubitList["health"].amount) - qubitList["health"].maxLoss);
 
     // Run the intro if not post intro, not died, not post main
-    x("postIntro");
-    x("postMain");
-    x("postLife");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    callSubroutineIf("intro", "ancillaScreenCheck");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    x("postLife");
-    x("postMain");
-    x("postIntro");
+    if (renderOnQubits) {
+        x("postIntro");
+        x("postMain");
+        x("postLife");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        callSubroutineIf("intro", "ancillaScreenCheck");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        x("postLife");
+        x("postMain");
+        x("postIntro");
 
-    // Run the ending if we're post main, post intro, not died
-    x("postLife");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    callSubroutineIf("ending", "ancillaScreenCheck");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    x("postLife");
+        // Run the ending if we're post main, post intro, not died
+        x("postLife");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        callSubroutineIf("ending", "ancillaScreenCheck");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        x("postLife");
+    }
 
     // Run the main routine if we're post intro, not died, not post main
     x("postMain");
@@ -392,24 +422,18 @@ int main(int argc, char** argv) {
     x("postMain");
 
     // Run the death screen if we've died, past the intro, not post main
-    x("postMain");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    callSubroutineIf("death", "ancillaScreenCheck");
-    flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
-    x("postMain");
-    
-    // Uncompute the multiple key checks
-    uncomputeRecording(recAlt);
-    ancillaFree(leftAndAlt);
-    ancillaFree(rightAndAlt);
-    ancillaFree(leftAndNotAlt);
-    ancillaFree(rightAndNotAlt);
-    ancillaFree(screenCheck);
-    finishSection("uncompute multiple key presses");
+    if (renderOnQubits) {
+        x("postMain");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        callSubroutineIf("death", "ancillaScreenCheck");
+        flipIfAnd(screenCheck, {"postIntro", "postMain", "postLife"});
+        x("postMain");
+    }
 
 	// Final uncomputation
+    freeRoomFlags();
+    ancillaFree(screenCheck);
 	addOffsets();
-    clear("random");
     finishSection("final uncomputation");
 
     // Run optimisations
@@ -423,7 +447,7 @@ int main(int argc, char** argv) {
         checkForUnusedQubits();
     }
     
-	return writeCircuit("quandoom.qasm");
+	return writeCircuit(renderOnQubits ? "quandoom_full.qasm" : "quandoom_partial.qasm");
 
 }
 

@@ -46,6 +46,9 @@ struct qubitDescription {
     std::vector<bool> used;
 	bool isTC;
     int signedBits; // if non-zero, only this many bits are used and the rest just repeat the sign
+    int base = 0;   // the actual value of a register is base + scale*(whatever is stored)
+    int scale = 1;
+    int maxLoss = 0; // if non-zero, this many values at the top of the range are actually negative
 };
 
 // List of qubits
@@ -58,6 +61,14 @@ struct Enemy {
     std::vector<int> startLoc;
     int startAngle;
     std::string behaviour;
+};
+
+// The stats shared by all enemies of the same type
+struct EnemyType {
+    int health;
+    int damage;
+    int damageWithArmor;
+    int damageToArmor;
 };
 
 // The structure of each wall
@@ -117,6 +128,7 @@ extern int nonScreenQubits;
 extern int currentGateCount;
 extern long numGatesRemoved;
 extern int peakAncillaUsed;
+extern int peakGarbageUsed;
 extern int peakAncillaUsedTemp;
 extern int peakAncillaUsedPrev;
 extern bool recordingPeakAncilla;
@@ -137,6 +149,8 @@ extern int playerStartY;
 extern int playerStartZ;
 extern int playerStartAngle;
 extern int doorQubits;
+extern int partialAncillas;
+extern int partialGarbage;
 extern int renderDistance;
 extern int turnSpeed;
 extern int moveSpeed;
@@ -149,11 +163,15 @@ extern int enemyMoveShift;
 extern int frameDuplication;
 extern int rayCastSections;
 extern int meleeDistance;
+extern int damagePerHit;
 extern int dispersion;
 extern int barHeight;
 
 // Define the names of the pickups
 extern std::map<std::string, std::string> pickupNames;
+
+// Define the stats of each type of enemy
+extern std::map<std::string, EnemyType> enemyTypes;
 
 // Define the frames per action
 extern std::map<std::string, std::vector<int>> framesPerAction;

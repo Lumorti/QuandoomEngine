@@ -2,7 +2,9 @@
 #include "gates.h"
 #include "globals.h"
 #include "debug.h"
+#include "logic.h"
 #include <set>
+#include <algorithm>
 #include <iostream>
 #include <map>
 
@@ -16,8 +18,81 @@ static std::map<std::string, AncillaGroup> ancillaGroups;
 // Which ancillas have been used since startPeakAncilla
 static std::set<int> ancillasTouched;
 
+// The number of qubits needed to store every value from zero up to this
+static int qubitsToStore(int maxVal) {
+    int amount = 1;
+    while ((1 << amount) <= maxVal) {
+        amount++;
+    }
+    return amount;
+}
+
+// The most that a type of pickup could ever add up to, if everything in the level is collected
+static int totalFromPickups(const std::map<std::string, int>& amounts) {
+    int total = 0;
+    for (auto& pickup : pickups) {
+        auto loc = amounts.find(pickup.name);
+        if (loc != amounts.end()) {
+            total += loc->second;
+        }
+    }
+    return total;
+}
+
+// The most damage that could be done to something in a single frame. If the player is in the overlap
+// between rooms then everything in all of them can attack
+static int maxDamagePerFrame(int EnemyType::*damage) {
+    int most = 0;
+    for (auto& room : level) {
+        int total = 0;
+        for (auto& other : level) {
+            if (roomsOverlap(room, other)) {
+                for (int enemyId : other.enemies) {
+                    total += enemyTypes.at(enemies[enemyId].name).*damage;
+                }
+            }
+        }
+        most = std::max(most, total);
+    }
+    return most;
+}
+
+// Whether two rooms share any locations, meaning that the player can be in both at once
+bool roomsOverlap(const Room& a, const Room& b) {
+    return a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
+}
+
+// Whether there's a register with this name
+bool hasRegister(const std::string& name) {
+    return qubitList.find(name) != qubitList.end();
+}
+
 // Init various values in the qubit list
 void initQubitList() {
+
+    // Each of these only has as many qubits as could be needed for this level. Health and armor also 
+    // need to be able to go below zero, with those values wrapping around to the top of the range
+    int maxHealth = 100 + totalFromPickups({{"health", 1}, {"health2", 10}});
+    int maxArmor = totalFromPickups({{"armor", 1}, {"armor2", 100}, {"armor3", 200}});
+    int maxBullets = 50 + totalFromPickups({{"clip", 10}});
+    int maxShells = totalFromPickups({{"shells", 10}});
+    int healthLoss = maxDamagePerFrame(&EnemyType::damage);
+    int armorLoss = std::max(1, maxDamagePerFrame(&EnemyType::damageToArmor));
+    bool shotgunExists = false;
+    int maxX = 0;
+    int maxY = 0;
+    for (auto& pickup : pickups) {
+        shotgunExists = shotgunExists || pickup.name == "shotgun";
+    }
+    for (auto& room : level) {
+        maxBullets += 5*room.enemies.size();
+        maxX = std::max(maxX, room.maxX);
+        maxY = std::max(maxY, room.maxY);
+    }
+
+    // The drawing needs the full size, since it uses these for lots of multiplications
+    int qubitsX = renderOnQubits ? qubitsPer : qubitsToStore(maxX);
+    int qubitsY = renderOnQubits ? qubitsPer : qubitsToStore(maxY);
 
     // Define the qubit list
     qubitList = {
@@ -32,62 +107,60 @@ void initQubitList() {
         {"inputCtrl",        {.saved = true, .amount = 1, .buffer = 0}},
         {"input1",           {.saved = true, .amount = 1, .buffer = 0}},
         {"input2",           {.saved = true, .amount = 1, .buffer = 0}},
-        {"input3",           {.saved = true, .amount = 1, .buffer = 0}},
 
         // Player info
-        {"health",	     {.saved = true, .amount = 9, .buffer = 0, .offset = 100, .min = 0, .max = 200}},
-        {"armor",            {.saved = true, .amount = 9, .buffer = 0, .offset = 0, .min = 0, .max = 200}},
-        {"ammoBullets",      {.saved = true, .amount = 8, .buffer = 0, .offset = 50, .min = 0, .max = 200}},
-        {"ammoShells",       {.saved = true, .amount = 8, .buffer = 0, .offset = 0, .min = 0, .max = 50}},
-        {"currentWeapon",    {.saved = true, .amount = 2, .offset = 1, .min = 0, .max = 2}},
-        {"hasShotgun",       {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
-        {"playerX",          {.saved = true, .amount = 23, .buffer = 0, .offset = playerStartX, .isTC=true}},
-        {"playerY",          {.saved = true, .amount = 23, .buffer = 0, .offset = playerStartY, .isTC=true}},
-        {"playerZ",          {.saved = true, .amount = 23, .buffer = 0, .offset = playerStartZ, .isTC=true}},
+        {"health",	     {.saved = true, .amount = qubitsToStore(maxHealth+healthLoss), .buffer = 0, .offset = 100, .min = 0, .max = 200}},
+        {"armor",            {.saved = true, .amount = qubitsToStore(maxArmor+armorLoss), .buffer = 0, .offset = 0, .min = 0, .max = 200}},
+        {"ammoBullets",      {.saved = true, .amount = qubitsToStore(maxBullets), .buffer = 0, .offset = 50, .min = 0, .max = 200}},
+        {"ammoShells",       {.saved = true, .amount = qubitsToStore(maxShells), .buffer = 0, .offset = 0, .min = 0, .max = 50}},
+        {"currentWeapon",    {.saved = true, .amount = shotgunExists ? 2 : 1, .buffer = 0, .offset = 1, .min = 0, .max = 2}},
+        {"playerX",          {.saved = true, .amount = qubitsX, .buffer = 0, .offset = playerStartX}},
+        {"playerY",          {.saved = true, .amount = qubitsY, .buffer = 0, .offset = playerStartY}},
         {"playerAngle",      {.saved = true, .amount = 9, .buffer = 0, .offset = playerStartAngle}}, // never 0!
         {"headBob",          {.saved = true, .amount = 3, .buffer = 0, .offset = 0}},
 
-        // Keeping track of the screen
+        // Keeping track of the screen. The non-saved ones are worked out at the start of each frame
         {"elevatorPressed",  {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
         {"postIntro",        {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
-        {"postMain",         {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
-        {"hasDied",          {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
-        {"postLife",         {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
+        {"postMain",         {.saved = false, .amount = 1, .buffer = 0, .offset = 0}},
+        {"postLife",         {.saved = false, .amount = 1, .buffer = 0, .offset = 0}},
 
         // Animation stuff
-        {"frameCounter",     {.saved = true, .amount = 50, .buffer = 0}},
-        {"enemyDrawAction",  {.saved = true, .amount = 4, .buffer = 0, .offset = 0}},
-        {"enemyDrawFrame",   {.saved = true, .amount = 3, .buffer = 0, .offset = 0}},
+        {"frameCounter",     {.saved = true, .amount = renderOnQubits ? 50 : std::max(3, 2+frameDuplication), .buffer = 0}},
         {"weaponFrame",      {.saved = true, .amount = 3, .buffer = 0, .offset = 0}},
         {"weaponFrameI",     {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
-        {"weaponFrameS",     {.saved = true, .amount = 1, .buffer = 0, .offset = 0}},
 
         // The source of all randomness
-        {"random",           {.saved = true, .amount = 10, .buffer = 0}},
+        {"random",           {.saved = false, .amount = 10, .buffer = 0}},
 
-        // For rendering
-        {"lineXScreenStart", {.saved = true, .amount = 10, .buffer = 0}},
-        {"lineYScreenStart", {.saved = true, .amount = 10, .buffer = 0}},
-        {"lineXScreenEnd",   {.saved = true, .amount = 10, .buffer = 0}},
-        {"lineYScreenEnd",   {.saved = true, .amount = 10, .buffer = 0}},
-        {"pixelToDrawX",     {.saved = true, .amount = 10, .buffer = 0}},
-        {"pixelToDrawY",     {.saved = true, .amount = 10, .buffer = 0}},
-        {"enemyDrawX",       {.saved = true, .amount = 23, .buffer = 0, .offset = 0, .isTC=true}},
-        {"enemyDrawY",       {.saved = true, .amount = 23, .buffer = 0, .offset = 0, .isTC=true}},
-        {"enemyDrawZ",       {.saved = true, .amount = 23, .buffer = 0, .offset = 0, .isTC=true}},
-
-        // Caching for speed
-        {"cosTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2}},
-        {"sinTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2}},
-        {"cosThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShiftSmall+2}},
-        {"sinThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShiftSmall+2}},
-
-        // Output and other qubits
-        {"ancilla",          {.saved = true, .amount = renderOnQubits ? 1500 : 300, .buffer = 0}},
-        {"garbage",          {.saved = false, .amount = screenWidth, .buffer = 0}},
-        {"outputPixels",     {.saved = false, .amount = screenWidth*screenHeight, .buffer = 0}},
+        // Output and other qubits. If these are too small then there'll be an error when generating, 
+        // if they're too big then the actual usage is output at the end
+        {"ancilla",          {.saved = true, .amount = renderOnQubits ? 1500 : partialAncillas, .buffer = 0}},
+        {"garbage",          {.saved = false, .amount = renderOnQubits ? screenWidth : partialGarbage, .buffer = 0}},
 
     };
+
+    // Everything that's only needed if there's a shotgun in the level
+    if (shotgunExists) {
+        qubitList["input3"] = {.saved = true, .amount = 1, .buffer = 0};
+        qubitList["hasShotgun"] = {.saved = true, .amount = 1, .buffer = 0};
+    }
+
+    // Everything that's only needed for drawing
+    if (renderOnQubits) {
+        qubitList["playerZ"] = {.saved = true, .amount = 23, .buffer = 0, .offset = playerStartZ, .isTC=true};
+        for (std::string name : {"lineXScreenStart", "lineYScreenStart", "lineXScreenEnd", "lineYScreenEnd", "pixelToDrawX", "pixelToDrawY"}) {
+            qubitList[name] = {.saved = true, .amount = 10, .buffer = 0};
+        }
+        for (std::string name : {"enemyDrawX", "enemyDrawY", "enemyDrawZ"}) {
+            qubitList[name] = {.saved = true, .amount = 23, .buffer = 0, .offset = 0, .isTC=true};
+        }
+        qubitList["enemyDrawAction"] = {.saved = true, .amount = 4, .buffer = 0};
+        qubitList["enemyDrawFrame"] = {.saved = true, .amount = 3, .buffer = 0};
+        qubitList["cosTheta"] = {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2};
+        qubitList["sinTheta"] = {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2};
+        qubitList["outputPixels"] = {.saved = false, .amount = screenWidth*screenHeight, .buffer = 0};
+    }
 
     // Create enemy info registers
     std::set<int> enemyIds;
@@ -98,31 +171,52 @@ void initQubitList() {
     }
     for (auto& enemyId : enemyIds) {
         std::string id = std::to_string(enemyId);
-        int x = enemies[enemyId].startLoc[0];
-        int y = enemies[enemyId].startLoc[1];
-        int z = enemies[enemyId].startLoc[2];
-        qubitList["enemy" + id + "X"] = {.saved = true, .amount = 23, .buffer = 0, .offset=x, .isTC=true};
-        qubitList["enemy" + id + "Y"] = {.saved = true, .amount = 23, .buffer = 0, .offset=y, .isTC=true};
-        qubitList["enemy" + id + "Z"] = {.saved = true, .amount = 23, .buffer = 0, .offset=z, .isTC=true};
-        qubitList["enemy" + id + "Action"] = {.saved = true, .amount = 4, .buffer = 0, .offset = 0};
-        qubitList["enemy" + id + "IsAlive"] = {.saved = true, .amount = 1, .buffer = 0, .offset = 1};
-        qubitList["enemy" + id + "DeathAnim"] = {.saved = true, .amount = 2+frameDuplication, .buffer = 0, .offset = 0};
-        qubitList["enemy" + id + "DeathAnimFinished"] = {.saved = true, .amount = 1, .buffer = 0, .offset = 0};
+        const std::vector<int>& loc = enemies[enemyId].startLoc;
+
+        // The health is stored as the number of hits left, with zero meaning that it's dead. The state 
+        // is the current action if alive, otherwise it's the frame of the death animation
+        int health = enemyTypes.at(enemies[enemyId].name).health;
+        qubitList["enemy" + id + "Health"] = {.saved = true, .amount = qubitsToStore(health/damagePerHit), .buffer = 0, .offset = health/damagePerHit};
+        qubitList["enemy" + id + "Health"].scale = damagePerHit;
+        qubitList["enemy" + id + "State"] = {.saved = true, .amount = 2+frameDuplication, .buffer = 0, .offset = 0};
         qubitList["enemy" + id + "PickedUp"] = {.saved = true, .amount = 1, .buffer = 0, .offset = 0};
-        int health = 0;
-        if (enemies[enemyId].name == "imp") {
-            health = 60;
-        } else if (enemies[enemyId].name == "zombieman") {
-            health = 20;
+
+        // For drawing we need the full location
+        if (renderOnQubits) {
+            qubitList["enemy" + id + "X"] = {.saved = true, .amount = 23, .buffer = 0, .offset = loc[0]};
+            qubitList["enemy" + id + "Y"] = {.saved = true, .amount = 23, .buffer = 0, .offset = loc[1]};
+            qubitList["enemy" + id + "Z"] = {.saved = true, .amount = 23, .buffer = 0, .offset = loc[2], .isTC=true};
+
+        // Otherwise, enemies only move towards a player in the same room, so can only go slightly 
+        // outside of it, and always move by the same amount. Some never move, so need nothing
+        } else if (enemies[enemyId].behaviour != "stationary") {
+            int step = 1 << enemyMoveShift;
+            std::vector<int> minLoc = {loc[0], loc[1]};
+            std::vector<int> maxLoc = {loc[0], loc[1]};
+            for (auto& room : level) {
+                if (std::count(room.enemies.begin(), room.enemies.end(), enemyId) > 0) {
+                    minLoc = {std::min(minLoc[0], room.minX), std::min(minLoc[1], room.minY)};
+                    maxLoc = {std::max(maxLoc[0], room.maxX), std::max(maxLoc[1], room.maxY)};
+                }
+            }
+            for (int axis = 0; axis < 2; axis++) {
+                int stepsBelow = (loc[axis] - minLoc[axis]) / step + 1;
+                int stepsAbove = (maxLoc[axis] - loc[axis]) / step + 1;
+                std::string name = "enemy" + id + (axis == 0 ? "X" : "Y");
+                qubitList[name] = {.saved = true, .amount = qubitsToStore(stepsBelow + stepsAbove), .buffer = 0, .offset = stepsBelow};
+                qubitList[name].base = loc[axis] - stepsBelow*step;
+                qubitList[name].scale = step;
+            }
         }
-        qubitList["enemy" + id + "Health"] = {.saved = true, .amount = 8, .buffer = 3, .offset = health, .min = 0, .max = 200};
     }
 
-    // Create pickup info registers
+    // Create pickup info registers. If not drawing then static pickups don't need anything
     std::set<int> pickupIds;
     for (auto& room : level) {
         for (auto& pickupId : room.pickups) {
-            pickupIds.insert(pickupId);
+            if (renderOnQubits || staticPickups.count(pickups[pickupId].name) == 0) {
+                pickupIds.insert(pickupId);
+            }
         }
     }
     for (auto& pickupId : pickupIds) {
@@ -142,28 +236,42 @@ void initQubitList() {
     for (auto& doorId : doorIds) {
         std::string id = std::to_string(doorId);
         qubitList["door" + id + "IsOpening"] = {.saved = true, .amount = 1, .buffer = 0, .offset=0};
-        qubitList["door" + id + "Open"] = {.saved = true, .amount = doorQubits, .buffer = 0, .offset=doorSpeed+1};
+
+        // The amount open always changes in the same steps, starting one step from being closed
+        if (renderOnQubits) {
+            qubitList["door" + id + "Open"] = {.saved = true, .amount = doorQubits, .buffer = 0, .offset=doorSpeed+1};
+        } else {
+            int maxSteps = (getDoorMax(walls[doorId]) - 1) / doorSpeed;
+            qubitList["door" + id + "Open"] = {.saved = true, .amount = qubitsToStore(maxSteps), .buffer = 0, .offset=1};
+            qubitList["door" + id + "Open"].base = 1;
+            qubitList["door" + id + "Open"].scale = doorSpeed;
+        }
+    }
+
+    // Anything above this counts as negative
+    qubitList["health"].maxLoss = healthLoss;
+    qubitList["armor"].maxLoss = armorLoss;
+
+    // Can't draw numbers that don't fit
+    for (std::string name : {"health", "armor", "ammoBullets", "ammoShells"}) {
+        qubitList[name].max = std::min(qubitList[name].max, 1 << qubitList[name].amount);
     }
 
 	// Get the list of keys
-	std::vector<std::string> keys = {
-		"inputLeft",
-		"inputRight",
-		"inputUp",
-		"inputDown",
-		"inputSpace",
-		"inputAlt",
-		"inputCtrl",
-		"input1",
-		"input2",
-		"input3",
-	};
+	std::vector<std::string> keys;
+	for (std::string name : {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace", "inputAlt", "inputCtrl", "input1", "input2", "input3"}) {
+		if (hasRegister(name)) {
+			keys.push_back(name);
+		}
+	}
 	for (auto& [key, value] : qubitList) {
 		if (key.substr(0, 5) != "input" && key.substr(0, 6) != "output") {
 			keys.push_back(key);
 		}
 	}
-	keys.push_back("outputPixels");
+	if (renderOnQubits) {
+		keys.push_back("outputPixels");
+	}
 
 	// First pass: set the start and end values of the saved qubits
 	int currentPos = 0;
@@ -277,7 +385,7 @@ std::string ancillaLock(int numRequired, std::string name) {
 
     // Search for a suitable section of unused ancilla qubits
     int ancStart = -1;
-    for (int i = 0; i < qubitList["ancilla"].amount - numRequired; i++) {
+    for (int i = 0; i <= qubitList["ancilla"].amount - numRequired; i++) {
         bool spotFound = true;
         for (int j = i; j < i + numRequired; j++) {
             if (qubitList["ancilla"].used[j]) {
@@ -293,7 +401,7 @@ std::string ancillaLock(int numRequired, std::string name) {
 
     // Ensure we have enough space
     if (ancStart <= -1) {
-        std::cout << "ERROR: Not enough ancilla qubits" << std::endl;
+        std::cout << "ERROR: Not enough ancilla qubits (for the partial version, see partialAncillas in globals.cpp)" << std::endl;
         std::cout << "Requested: " << numRequired << std::endl;
         std::cout << "Total available: " << qubitList["ancilla"].amount << std::endl;
         int numInUse = 0;

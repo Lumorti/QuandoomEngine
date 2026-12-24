@@ -7,6 +7,8 @@
 void initLevel() {
 
     // level = id, minX, maxX, minY, maxY, walls, enemies, pickups, interactables
+    // Rooms that share walls shouldn't overlap, since both get drawn and so anything shared cancels out.
+    // This also means that a door between two rooms needs to be in both, as well as its interactable
 
     // Room A
     int roomHeight = 80;
@@ -182,8 +184,8 @@ void initLevel() {
     pickups.push_back({43, "armor", {1997, 2155, 0}});
     enemies.push_back({1, "zombieman", {2280, 1914, 0}, 90, "default"});
     enemies.push_back({2, "zombieman", {2280, 1991, 0}, 90, "cardinal"});
-    //level.push_back({4, 1908, 2550, 1673, 2227, from({57},{60,61},{64,81},{82},{85},{250,257}), from({1,2}), from({35,43}), from({1})});
-    level.push_back({4, 1908, 2550, 1673, 2227, from({57},{60,61},{64,81},{82},{85}), from({1,2}), from({35,43}), from({1})});
+    //level.push_back({4, 1908, 2574, 1673, 2227, from({57},{60,61},{64,81},{82},{85},{250,257}), from({1,2}), from({35,43}), from({1})});
+    level.push_back({4, 1908, 2574, 1673, 2227, from({57},{60,61},{64,81},{82},{85}), from({1,2}), from({35,43}), from({1})});
     roomHeight -= upperHeight;
     
     // B -> C corridor
@@ -197,7 +199,7 @@ void initLevel() {
     pickups.push_back({44, "health", {2696, 1721, 0}});
     pickups.push_back({45, "health", {2757, 1823, 0}});
     enemies.push_back({3, "zombieman", {2884, 1645, 0}, 70, "default"});
-    level.push_back({5, 2540, 2985, 1616, 1865, from({82,88}), from({3}), from({44,45}), from()});
+    level.push_back({5, 2575, 2985, 1616, 1865, from({82,88}), from({3}), from({44,45}), from()});
     
     // C room 
     upperHeight = 60;
@@ -259,7 +261,7 @@ void initLevel() {
     pickups.push_back({52, "light", {2876, 743, 0}});
     pickups.push_back({53, "corpse3", {2958, 945, 0}});
     pickups.push_back({54, "shells", {2931, 830, 0}});
-    level.push_back({7, 2862, 2998, 745, 1020, from({111,118}), from(), from({51,54}), from({2})});
+    level.push_back({7, 2862, 2998, 774, 1020, from({111,118}), from(), from({51,54}), from({2})});
     
     // pre-D room
     walls.push_back({119, "both", {2791, 716, 0}, {2821, 694, roomHeight}, true, true});
@@ -297,7 +299,7 @@ void initLevel() {
     pickups.push_back({67, "health", {3073, 686, 0}});
     pickups.push_back({68, "clip", {3143, 684, 0}});
     enemies.push_back({6, "imp", {2930, 526, 0}, 1, "default"});
-    level.push_back({8, 2686, 3178, 343, 773, from({116,137}), from({6}), from({51,52},{55,68}), from({4})});
+    level.push_back({8, 2686, 3178, 343, 773, from({116,137}), from({6}), from({51,52},{55,68}), {2, 4}});
     
     // D room
     walls.push_back({138, "both", {2908, 320, 0}, {2860, 320, roomHeight}, true, true});
@@ -315,7 +317,7 @@ void initLevel() {
 }
 
 // Make sure everything is well formatted
-void checkLevel() {
+void checkLevel(bool verbose) {
 
     // Player start angle should be between 1 and 359
     if (playerStartAngle < 1 || playerStartAngle > 359) {
@@ -667,6 +669,11 @@ void checkLevel() {
                 }
             }
         }
+    }
+
+    // The rest is only for when making changes to the level
+    if (!verbose) {
+        return;
     }
 
     // Output all walls

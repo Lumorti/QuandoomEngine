@@ -4,7 +4,7 @@
 void initLevel();
 
 // Make sure everything is well formatted
-void checkLevel();
+void checkLevel(bool verbose=true);
 
 // Utility functions
 std::vector<int> from(int a, int b);

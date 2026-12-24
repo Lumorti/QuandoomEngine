@@ -129,6 +129,11 @@ int main() {
         check("neg" + size, {n}, [](){neg("A");}, [](Vals& v){v[0] = -v[0];});
         check("negIf" + size, {n}, [](){negIf("A", "F");}, [](Vals& v){v[0] = v[4] ? -v[0] : v[0];});
 
+        // Versions with several controls or registers of different sizes
+        check("addIfAnd" + size, {big, n}, [](){addIfAnd("A", "B", {"C", "F"});}, [=](Vals& v){v[0] += v[2]*v[4]*s(v[1], n);});
+        check("subtractIfAnd" + size, {big, n}, [](){subtractIfAnd("A", "B", {"C", "F"});}, [=](Vals& v){v[0] -= v[2]*v[4]*s(v[1], n);});
+        check("subtractStored" + size, {big, n}, [](){qubitList["B"].base = 13; qubitList["B"].scale = 2; subtractStored("A", "B");}, [](Vals& v){v[0] -= 13 + 2*v[1];});
+
         // Things with constants
         for (int rep = 0; rep < 12; rep++) {
             int val = rng() % (1 << n);
@@ -147,6 +152,11 @@ int main() {
             check("flipIfLessOrEqualTC" + sizeVal, {n}, [=](){flipIfLessOrEqualTC("F", "A", valTC);}, [=](Vals& v){v[4] ^= s(v[0], n) <= valTC;});
             check("flipIfGreaterOrEqualTC" + sizeVal, {n}, [=](){flipIfGreaterOrEqualTC("F", "A", valTC);}, [=](Vals& v){v[4] ^= s(v[0], n) >= valTC;});
             check("flipIfEqual" + sizeVal, {n}, [=](){flipIfEqual("F", "A", val);}, [=](Vals& v){v[4] ^= v[0] == val;});
+            int end = std::min(val + int(rng() % 8), (1 << n) - 1);
+            check("flipIfInRange" + sizeVal, {n}, [=](){flipIfInRange("F", "A", val, end);}, [=](Vals& v){v[4] ^= v[0] >= val && v[0] <= end;});
+            check("flipIfInRange scaled" + sizeVal, {n}, [=](){qubitList["A"].base = 5; qubitList["A"].scale = 3; flipIfInRange("F", "A", val, end);}, [=](Vals& v){long a = 5 + 3*v[0]; v[4] ^= a >= val && a <= end;});
+            check("multiplyAddUnsigned" + sizeVal, {n, big}, [=](){multiplyAddUnsigned("A", valTC, "B");}, [=](Vals& v){v[1] += v[0]*valTC;});
+            check("multiplyAddUnsigned smaller" + sizeVal, {big, n}, [=](){multiplyAddUnsigned("A", valTC, "B");}, [=](Vals& v){v[1] += v[0]*valTC;});
             check("multiply" + sizeVal, {n, 1, 1, n}, [=](){multiply("A", val, "D");}, [=](Vals& v){v[3] = v[0]*val;}, [](const Vals&){return true;}, 1);
         }
 
@@ -186,6 +196,9 @@ int main() {
         check("multiply" + size, {n, n, n}, [](){multiply("A", "B", "C");}, [](Vals& v){v[2] = v[0]*v[1];}, [](const Vals& v){return true;}, 2);
         if (n >= 8) {
             check("multiply signedBits" + size, {n, n, n}, [](){qubitList["B"].signedBits = 5; multiply("A", "B", "C");}, [](Vals& v){v[2] = v[0]*v[1];}, [=](const Vals& v){return s(v[1]) >= -16 && s(v[1]) < 16;}, 2);
+        }
+        for (int val : {1, 160, -62, 41}) {
+            check("multiplyAddLow" + size + " with " + std::to_string(val), {n+3, n+1, 2*n+5}, [=](){multiplyAddLow("A", n, "B", n, val, "C");}, [=](Vals& v){v[2] += val*s(v[0])*s(v[1]);});
         }
         check("divide" + size, {n, n, n, n}, [](){divide("A", "B", "C", "D");}, [=](Vals& v){
             v[2] = v[1] ? v[0]/v[1] : mask;

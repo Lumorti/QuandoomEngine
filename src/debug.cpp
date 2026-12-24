@@ -1,6 +1,7 @@
 #include "debug.h"
 #include "globals.h"
 #include "registers.h"
+#include "binary.h"
 #include <algorithm>
 #include <fstream>
 
@@ -127,7 +128,7 @@ int writeCircuit(std::string filename) {
 	std::cout << "Total qubits: " << qubitsNeeded << "\n";
 	std::cout << "Total qubits (no screen): " << nonScreenQubits << "\n";
 	std::cout << "Total gate count: " << gateCount << "\n";
-    std::cout << "Num garbage used: " << countUsed("garbage") << "\n";
+    std::cout << "Num garbage used: " << peakGarbageUsed << "\n";
 	std::cout << "Peak ancilla use: " << peakAncillaUsed << "\n";
     std::cout << "--------------------------------" << std::endl;
     int numLines = 0;
@@ -154,13 +155,14 @@ int writeCircuit(std::string filename) {
     fprintf(file, "#m %s (this circuit should be run using ./run_%s)\n", type.c_str(), type.c_str());
     std::vector<std::string> registerNames = {"frameCounter"};
     for (auto const& [name, val] : qubitList) {
-        if (name.substr(0, 7) != "ancilla" && name.substr(0, 3) != "sub" && name.substr(0, 12) != "frameCounter" && val.saved) {
+        if (name.substr(0, 7) != "ancilla" && name.substr(0, 3) != "sub" && name.substr(0, 12) != "frameCounter" && name != "garbage" && name != "outputPixels") {
             registerNames.push_back(name);
         }
     }
     std::sort(registerNames.begin(), registerNames.end());
     for (auto const& name : registerNames) {
-        fprintf(file, "#r %s start[%d] end[%d] offset[%d]\n", name.c_str(), qubitList[name].start, qubitList[name].end, qubitList[name].offset);
+        const qubitDescription& reg = qubitList[name];
+        fprintf(file, "#r %s start[%d] end[%d] offset[%d] base[%d] scale[%d]\n", name.c_str(), reg.start, reg.end, reg.offset, reg.base, reg.scale);
     }
 
     fprintf(file, "# To make this file QASM-compliant, replace all \"ALLQUBITS\" with q[0] q[1] q[2] ... q[%d]\n", qubitsNeeded);

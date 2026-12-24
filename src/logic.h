@@ -1,17 +1,22 @@
 #pragma once
 #include "globals.h"
 
-// Function per room
-void functionRoomLogic(std::vector<Room> room);
+// The flags for whether the player is in the current room, these should be locked before creating any 
+// of the functions and then freed at the end
+void lockRoomFlags();
+void freeRoomFlags();
 
-// Given a room object, render it if the user is in it
+// Check if the player is in a wall, assuming that they're in the given room
+void flipIfInWall(std::string regToFlip, const Wall& wall, const Room& room);
+
+// Function that moves the player, unless that would put them in a wall
+void functionMovement(std::vector<Room> rooms);
+
+// Function per room, given the register saying whether the player just fired
+void functionRoomLogic(std::vector<Room> rooms, std::string hasFired);
+
+// Given a room object, process it and then render it if the user is in it
 void processRoomIfInside(Room room);
 
-// Check collision with a wall
-void checkCollision(std::string playerX, std::string playerY, Wall wall, std::string regToFlip);
-
-// Check collision with a pickup
-void checkCollision(std::string playerX, std::string playerY, Pickup sprite, std::string regToFlip);
-    
-// Check collision with an interactable
-void checkCollision(std::string playerX, std::string playerY, Interactable object, std::string regToFlip);
+// How far a door can open
+int getDoorMax(const Wall& wall);

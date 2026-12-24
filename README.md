@@ -2,7 +2,22 @@
 
 This is the code used to generate the quantum circuit (QASM) file for running DOOM on a quantum computer. The main repository is found [here](https://github.com/Lumorti/Quandoom).
 
-This contains the stuff to make two executables: **run** (the simulator) and **gen** (the code generating the circuit). For the simulator you need SDL, see the main repo for details. For the generator there aren't any non-standard dependencies, it's pure C++, baby. If you wanna use this code to try to make your own 3D quantum game, be my guest, I would love to see it. Or maybe better would be actually turn this into a more portable/versatile game engine to make it even easier for people to do stuff like this as a quantum circuit. For now I don't plan on working on anything like this, I have my PhD to finish, but I would love to see some active forks of this.
+This contains the stuff to make two types of executable: **run** (the simulator) and **gen** (the code generating the circuit). For the simulator you need SDL, see the main repo for details. For the generator there aren't any non-standard dependencies, it's pure C++, baby. If you wanna use this code to try to make your own 3D quantum game, be my guest, I would love to see it. Or maybe better would be actually turn this into a more portable/versatile game engine to make it even easier for people to do stuff like this as a quantum circuit. For now I don't plan on working on anything like this, I have my PhD to finish, but I would love to see some active forks of this.
+
+### Full and Partial
+
+There are two versions of the circuit:
+- **full** (`make full`, giving `gen_full` and `run_full`): everything happens in the circuit, including drawing the screen. This needs about 66k qubits, most of which are the pixels.
+- **partial** (`make partial`, giving `gen_partial` and `run_partial`): the circuit only does the game logic (movement, collisions, enemies, shooting etc.), with the screen then being drawn classically based on the state of the qubits. This needs 320 qubits, and far fewer gates.
+
+For example, to generate and then play the partial version:
+```
+make partial
+./gen_partial
+./run_partial quandoom_partial.qasm
+```
+
+The type is written at the top of each file, so the simulators will refuse to run the wrong one. Run these from this folder, since they need the sprites.
 
 ### File Structure
 
@@ -18,9 +33,10 @@ To summarize the structure (because it's still a bit spaghetti-y):
 - logic.cpp/h contains the game logic, such as the movement, shooting, etc.
 - circuit.cpp/h contains the compact storage for the gates, as well as the optimiser and the QASM writing
 - simulator.h contains the core of the simulator (loading and running a circuit), without any graphics
-- main.cpp contains the window and keyboard handling for the simulator
+- main.cpp contains the window and keyboard handling for the simulators
+- renderer.cpp/h contains the classical drawing for the partial version, using the same integer maths as the circuit
 - test/unit.cpp checks the arithmetic subroutines against normal integer maths (`make unit`, then `./unit`)
-- test/check.cpp plays a circuit without graphics, so that the gameplay of two circuits can be compared (`make check`, see the top of the file)
+- test/check.cpp plays a circuit without graphics, so that the gameplay of two circuits can be compared (`make check`, see the top of the file). For full circuits it also checks that the classical drawing agrees
 
 ### Notes
 

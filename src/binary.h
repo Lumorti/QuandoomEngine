@@ -65,9 +65,16 @@ void flipIfEqual(std::string regToFlip, std::string regToCheck, std::string regT
 // Flip an entire register if a register has a value less than another register
 void flipIfLessOrEqual(std::string regToFlip, std::string regToCheck, std::string regToCheck2);
     
-// Set a blank register to i if another register is in the ith range (inclusive), assuming the ranges 
-// don't overlap, otherwise leaving it as zero
-void setValFromRangesTC(std::string regToSet, std::string regToCheck, const std::vector<std::pair<int, int>>& ranges);
+// Convert to how a value is stored in a register, given its base and scale. If it's between two 
+// values then this rounds up, so (register < val) is the same as (stored < toStored(val))
+int toStored(const std::string& reg, int val);
+
+// Flip a register if another register (unsigned) is within some range (inclusive)
+void flipIfInRange(std::string regToFlip, std::string regToCheck, int minVal, int maxVal);
+
+// Set a blank register to i if another register (unsigned) is in the ith range (inclusive), assuming 
+// the ranges don't overlap, otherwise leaving it as zero
+void setValFromRanges(std::string regToSet, std::string regToCheck, const std::vector<std::pair<int, int>>& ranges);
 
 // Flip a register if a value is negative
 void flipIfNegTC(std::string toFlip, std::string toCheck);
@@ -183,6 +190,24 @@ void subtractTC(std::string reg, int val);
 // Given two registers, subtract the latter from the former
 void subtract(std::string reg1, std::string reg2, bool checkDiff = true);
     
+// Given a register, add a fixed value to it if several registers are all ones
+void addIfAnd(std::string reg, int val, std::vector<std::string> regsToCheck);
+
+// Given two registers, add the latter (signed, can be smaller) to the former if several registers 
+// are all ones
+void addIfAnd(std::string reg1, std::string reg2, std::vector<std::string> regsToCheck);
+void subtractIfAnd(std::string reg1, std::string reg2, std::vector<std::string> regsToCheck);
+
+// Given two registers, subtract the actual value of the latter (i.e. including base and scale)
+void subtractStored(std::string reg1, std::string reg2);
+
+// Multiply an unsigned register by an int, adding to a second which can be any size
+void multiplyAddUnsigned(std::string reg1, int val, std::string reg2);
+
+// Multiply the lowest bits of two registers (both signed) and an int, adding to a third. The third
+// can be any size, with overflow being ignored
+void multiplyAddLow(std::string reg1, int bits1, std::string reg2, int bits2, int val, std::string reg3);
+
 // Given two registers, subtract the latter from the former (TC with diff)
 void subtractTC(std::string reg1, std::string reg2);
 
@@ -216,6 +241,14 @@ int clear(std::string regToDelete);
    
 // Clear values by swapping them to garbage, if another register is all ones
 int clearIf(std::string regToDelete, std::string regToCheck);
+
+// Get some garbage qubits as a register, for things that can be put there directly
+std::string garbageLock(int numRequired);
+
+// How much garbage has been used. This can be set back to an earlier value so that things which never 
+// both happen in the same frame can use the same qubits
+int getGarbageUsed();
+void setGarbageUsed(int numUsed);
     
 // ------------------------------------------
 //                 TRIG
@@ -228,8 +261,9 @@ void flipFromTable(std::string regToCheck, const std::vector<std::vector<int>>& 
 // Get which qubits need to be flipped to set a register to a value
 std::vector<int> qubitsForValue(std::string reg, int val);
 
-// Take the cosine and sine of an angle, each put in two registers shifted by some number of bits
-void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int extraBits, std::string cosReg2, std::string sinReg2, int extraBits2);
+// Take the cosine and/or sine of an angle, each shifted by some number of bits. Either register can 
+// be empty, and doing this again sets them back to zero
+void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int extraBits);
 
 // ------------------------------------------
 //                 RANDOM

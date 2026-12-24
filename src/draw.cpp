@@ -261,7 +261,7 @@ void drawNumber(int num, int x, int y, bool isBig, std::string ancilla) {
 
 // Draw one of the numbers based on the value of a register
 void drawNumber(std::string num, int x, int y, bool isBig) {
-	int numDigits = std::ceil(std::log10(std::pow(2, qubitList[num].amount)));
+	int numDigits = 3;
     std::string binaryReg = ancillaLock(1);
     std::vector<std::string> smallRegs;
     for (int i = 0; i < numDigits; i++) {
@@ -2621,6 +2621,7 @@ void functionRenderRoom(Room room) {
                     endEnemy = room.enemies.size();
                 }
                 std::string actionCheck = ancillaLock(1, "ancillaActionCheck");
+                std::string isDead = ancillaLock(1, "ancillaIsDead");
                 for (int i=startEnemy; i<endEnemy; i++) {
                     std::string id = "enemy" + std::to_string(room.enemies[i]);
 
@@ -2629,16 +2630,27 @@ void functionRenderRoom(Room room) {
                     copyTC(id+"X", "enemyDrawX");
                     copyTC(id+"Y", "enemyDrawY");
                     copyTC(id+"Z", "enemyDrawZ");
-                    copy(id+"Action", "enemyDrawAction");
 
-                    // Choice of frame counter depends how many frames for this action
+                    // If it's dead then the action just depends on if we've picked up its ammo
+                    flipIfEqual(isDead, id+"Health", 0);
+                    setValIfAnd("enemyDrawAction", 5, {isDead, id+"PickedUp"});
+                    x(id+"PickedUp");
+                    setValIfAnd("enemyDrawAction", 6, {isDead, id+"PickedUp"});
+                    x(id+"PickedUp");
+                    x(isDead);
+                    copyIf(id+"State", "enemyDrawAction", isDead);
+                    x(isDead);
+
+                    // Choice of frame counter depends how many frames for this action, or if dead then 
+                    // the state is instead the animation frame
+                    copyIf(subreg(id+"State", 0, qubitList[id+"State"].amount-frameDuplication), "enemyDrawFrame", isDead);
                     std::string enemyName = enemies[room.enemies[i]].name;
                     for (size_t j=0; j<framesPerAction[enemyName].size(); j++) {
+                        if (j == 5 || j == 6) {
+                            continue;
+                        }
                         int frameCountNum = std::log2(framesPerAction[enemyName][j]);
                         std::string regName = "frameCounter"+std::to_string(frameCountNum);
-                        if (j == 6 || j == 5) {
-                            regName = "enemy" + std::to_string(room.enemies[i]) + "DeathAnim";
-                        }
                         std::string frameCountSubreg = subreg(regName, 0, qubitList[regName].amount-frameDuplication);
                         flipIfEqual(actionCheck, "enemyDrawAction", j);
                         copyIf(frameCountSubreg, "enemyDrawFrame", actionCheck);
@@ -2654,6 +2666,7 @@ void functionRenderRoom(Room room) {
 
                 }
                 ancillaFree(actionCheck);
+                ancillaFree(isDead);
             }
 
             // For each pickup

@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include <string>
+#include <map>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,20 @@ public:
     int screenWidth = 0;
     int screenHeight = 0;
     int numCores = 1;
+
+    // Whether the circuit draws the screen ("full") or just does the game logic ("partial"). Anything 
+    // without a type is from before there were two, so is full
+    std::string type = "full";
+
+    // Where each register is and how to get its value, which is base + scale*(qubits ^ offset)
+    struct Register {
+        int start;
+        int end;
+        int offset;
+        int base = 0;
+        int scale = 1;
+    };
+    std::map<std::string, Register> registers;
 
     Simulator() {}
     ~Simulator() {free(code);}
@@ -108,6 +123,17 @@ public:
                 numbers.push_back(func);
                 addGate(OP_CALL, numControls, 0);
 
+            // The type of circuit and where the registers are. Names can contain numbers, so need to
+            // be handled differently
+            } else if (gate == '#' && (gate2 == 'm' || gate2 == 'r')) {
+                char name[64];
+                Register reg;
+                if (gate2 == 'm' && sscanf(line, "#m %63s", name) == 1) {
+                    type = name;
+                } else if (gate2 == 'r' && sscanf(line, "#r %63s start[%d] end[%d] offset[%d] base[%d] scale[%d]", name, &reg.start, &reg.end, &reg.offset, &reg.base, &reg.scale) >= 4) {
+                    registers[name] = reg;
+                }
+
             // Extra info for the simulator, ignoring any other comments
             } else if (gate == '#' && gate2 == 'q' && numbers.size() >= 6) {
                 totalQubits = numbers[0];
@@ -165,6 +191,32 @@ public:
         return true;
     }
 
+    // Check that the circuit is the right type for this simulator, outputting an error if not
+    bool checkType(const std::string& expectedType) const {
+        if (type != expectedType) {
+            std::cout << "ERROR: This is a " << type << " circuit, but this is the " << expectedType << " simulator. Use ./run_" << type << " instead" << std::endl;
+            return false;
+        }
+        return true;
+    }
+
+    // Get or set the value of a register, as an unsigned number
+    int getRegister(const std::vector<uint8_t>& state, const std::string& name) const {
+        const Register& reg = findRegister(name);
+        int val = 0;
+        for (int i = reg.start; i < reg.end; i++) {
+            val = 2*val + state[i];
+        }
+        return reg.base + reg.scale*int(val ^ (reg.offset & ((1L << (reg.end - reg.start)) - 1)));
+    }
+    void setRegister(std::vector<uint8_t>& state, const std::string& name, int val) const {
+        const Register& reg = findRegister(name);
+        val = ((val - reg.base) / reg.scale) ^ reg.offset;
+        for (int i = reg.start; i < reg.end; i++) {
+            state[i] = (long(val) >> (reg.end-1-i)) & 1;
+        }
+    }
+
     // Run a whole frame using all of the cores, updating the state. Each core has its own copy of the
     // state and does its own section of any parallel blocks. The only things they do differently are
     // the pixels that they flip, so afterwards the pixels are combined and the rest is the same for
@@ -201,7 +253,7 @@ public:
         std::copy(coreStates[0].begin(), coreStates[0].end(), state.begin());
         for (int core = 1; core < numCores; core++) {
             const uint8_t* coreState = coreStates[core].data();
-            for (int i = savedQubits; i < totalQubits; i++) {
+            for (int i = nonScreenQubits; i < totalQubits; i++) {
                 state[i] ^= coreState[i];
             }
         }
@@ -295,6 +347,16 @@ private:
     std::vector<size_t> functionStarts;
     std::vector<std::vector<uint8_t>> coreStates;
     std::vector<uint8_t> randomBits;
+
+    // Find a register, since without it there's nothing sensible to do
+    const Register& findRegister(const std::string& name) const {
+        auto loc = registers.find(name);
+        if (loc == registers.end()) {
+            std::cout << "ERROR: The circuit has no register called " << name << std::endl;
+            exit(1);
+        }
+        return loc->second;
+    }
 
     // Whether all of the controls are satisfied
     static inline bool allOn(const uint8_t* state, const int32_t* start, const int32_t* end) {

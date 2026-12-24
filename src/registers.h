@@ -1,9 +1,16 @@
 #pragma once
 #include <vector>
 #include <string>
+#include "globals.h"
 
 // Init various values in the qubit list
 void initQubitList();
+
+// Whether there's a register with this name
+bool hasRegister(const std::string& name);
+
+// Whether two rooms share any locations, meaning that the player can be in both at once
+bool roomsOverlap(const Room& a, const Room& b);
 
 // Output the qubit list
 void printQubitList();

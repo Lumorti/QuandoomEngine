@@ -2,7 +2,10 @@ gen
 run
 /unit
 /check
-registers.txt
+gen_full
+gen_partial
+run_full
+run_partial
 *.qasm
 
 # Prerequisites

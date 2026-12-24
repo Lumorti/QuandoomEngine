@@ -52,6 +52,8 @@ int spriteWorldHeight = 40;
 int pickupDistance = 35;
 int enemyCollisionDistance = 35;
 int doorQubits = 16;
+int partialAncillas = 39; // for the partial version these two are exactly as many as needed,
+int partialGarbage = 29;  // if changing the level or logic they might need increasing
 int renderDistance = 700;
 int turnSpeed = 4;
 int moveSpeed = 3;
@@ -62,6 +64,7 @@ int enemyMoveShift = 1;
 int frameDuplication = 1;
 int rayCastSections = 10;
 int meleeDistance = 80;
+int damagePerHit = 10;
 int dispersion = 30;
 int barHeight = 31;
 
@@ -144,6 +147,12 @@ std::set<std::string> staticPickups = {
     "corpse", "corpse2", "corpse3", "barrel", "light", "light2", "pillar", "pillar2"
 };
 
+// The stats of each enemy: health, damage, damage if the player has armor, damage to that armor
+std::map<std::string, EnemyType> enemyTypes = {
+    {"zombieman", {20, 15, 10, 5}},
+    {"imp", {60, 20, 14, 6}}
+};
+
 // How many frames per action in the enemy spritesheet (multiples of 2)
 std::map<std::string, std::vector<int>> framesPerAction = {
     {"zombieman", {2, 4, 4, 4, 2, 2, 4}},
@@ -160,6 +169,7 @@ int nonScreenQubits = 0;
 int currentGateCount = 0;
 long numGatesRemoved = 0;
 int peakAncillaUsed = 0;
+int peakGarbageUsed = 0;
 int peakAncillaUsedTemp = 0;
 int peakAncillaUsedPrev = 0;
 bool recordingPeakAncilla = false;
