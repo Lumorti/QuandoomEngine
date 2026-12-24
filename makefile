@@ -12,13 +12,20 @@ all: gen run
 gen: $(ASOBJS)
 	$(CXX) $(FLAGS) -o gen $(ASOBJS)
 
-run: src/main.cpp
+run: src/main.cpp src/simulator.h
 	$(CXX) $(FLAGS) -o run src/main.cpp $(LIBS) -lSDL2 -fopenmp
 
-%.o: %.cpp src/globals.h
+%.o: %.cpp $(wildcard src/*.h)
 	$(CXX) $(FLAGS) -c $< -o $@
 
+# To test the arithmetic, and to play a circuit without graphics so that two can be compared
+unit: test/unit.cpp $(filter-out src/gen.o, $(ASOBJS))
+	$(CXX) $(FLAGS) -o unit $^
+
+check: test/check.cpp src/simulator.h
+	$(CXX) $(FLAGS) -o check test/check.cpp -fopenmp -pthread
+
 clean:
-	rm -f src/*.o run gen doom.qasm
+	rm -f src/*.o run gen unit check quandoom.qasm registers.txt
 
 

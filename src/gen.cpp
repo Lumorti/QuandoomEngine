@@ -93,8 +93,7 @@ int main(int argc, char** argv) {
     std::string screenCheck = ancillaLock(1, "ancillaScreenCheck");
 
     // Function/gate defs
-    functionDrawPixel("pixelToDrawX", "pixelToDrawY", "Main");
-    functionRenderLine("lineXWorldStart", "lineYWorldStart", "lineZWorldStart", "lineXWorldEnd", "lineYWorldEnd", "lineZWorldEnd");
+    functionRenderLine();
     if (!simpleRooms) {
         for (auto enemyType : enemyTypes) {
             std::cout << "creating function for enemy type " << enemyType << std::endl;
@@ -169,6 +168,7 @@ int main(int argc, char** argv) {
     endSubroutine();
 
     // Subroutine to reverse the movement
+    startPeakAncilla();
     beginSubroutine("reverseMovement");
         for (int i=0; i<moveSpeed; i++) {
             addIf("playerX", "sinThetaSmall", "inputUp");
@@ -181,6 +181,8 @@ int main(int argc, char** argv) {
             subtractIf("playerX", "cosThetaSmall", rightAndAlt);
         }
     endSubroutine();
+    stopPeakAncilla();
+    ancillaReserve("reverseMovement");
 
     // For each room, create the function and then run if them if inside
     for (size_t i=0; i<level.size(); i++) {
@@ -200,12 +202,7 @@ int main(int argc, char** argv) {
         finishSection("turning");
 
         // Update the cos and sin of the angle
-        int leftShift = 5;
-        int leftShiftSmall = 2;
-        setCos("cosTheta", "playerAngle", leftShift);
-        setSin("sinTheta", "playerAngle", leftShift);
-        setCos("cosThetaSmall", "playerAngle", leftShiftSmall);
-        setSin("sinThetaSmall", "playerAngle", leftShiftSmall);
+        setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift, "cosThetaSmall", "sinThetaSmall", leftShiftSmall);
         finishSection("sin and cos calc");
 
         // Movement
@@ -350,10 +347,7 @@ int main(int argc, char** argv) {
         endMainOnly();
 
         // Uncompute the cos and sin of the angle
-        setCos("cosTheta", "playerAngle", leftShift);
-        setSin("sinTheta", "playerAngle", leftShift);
-        setCos("cosThetaSmall", "playerAngle", leftShiftSmall);
-        setSin("sinThetaSmall", "playerAngle", leftShiftSmall);
+        setCosAndSin("playerAngle", "cosTheta", "sinTheta", leftShift, "cosThetaSmall", "sinThetaSmall", leftShiftSmall);
         finishSection("cos sin uncompute");
 
     endSubroutine();

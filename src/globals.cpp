@@ -4,8 +4,13 @@
 //                 SETTINGS
 // ------------------------------------------
 
-// Whether to make it QASM compliant
-bool qasmCompliant = true;
+// Whether the circuit should also draw the screen, versus just doing the game logic and leaving the
+// drawing to the simulator. Set by the makefile, so that both versions can be built
+#ifdef PARTIAL
+bool renderOnQubits = false;
+#else
+bool renderOnQubits = true;
+#endif
 
 // Whether to optimize gates
 bool optimizeGates = true;
@@ -28,13 +33,18 @@ bool playerImmortal = false;
 // Whether to force to not output anything
 bool forceNoOutput = true;
 
-// Number of cores to use
+// Number of cores to use (only the drawing is split up between cores)
+#ifdef PARTIAL
+int numCores = 1;
+#else
 int numCores = 4;
+#endif
 
 // Various parameters
 int screenWidth = 320;
 int screenHeight = 200;
 int leftShift = 5;
+int leftShiftSmall = 2;
 int qubitsPer = 23;
 int fov = 90;
 int maxSpriteHeight = 200;
@@ -148,6 +158,7 @@ int qubitsNeeded = 0;
 int qubitsToSave = 0;
 int nonScreenQubits = 0;
 int currentGateCount = 0;
+long numGatesRemoved = 0;
 int peakAncillaUsed = 0;
 int peakAncillaUsedTemp = 0;
 int peakAncillaUsedPrev = 0;
@@ -164,15 +175,14 @@ std::vector<Wall> walls;
 std::vector<Interactable> interactables;
 
 // Globals for storing the instructions
-std::vector<std::string> output;
+Circuit output;
 std::vector<std::pair<int, int>> recordings;
 
 // Globals for subroutine handling
 int currentSubroutineStart = -1;
 std::unordered_map<std::string, int> subroutineNameToIndex;
-std::vector<std::vector<std::string>> subroutineLines = {{}};
-std::vector<std::string> subroutineCallString = {""};
-std::vector<std::vector<int>> subroutineQubits = {{}};
+std::vector<Circuit> subroutines(1);
+std::vector<std::string> subroutineNames = {""};
 
 // Globals for parallel handling
 int parallelStart = 0;

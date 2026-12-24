@@ -65,6 +65,10 @@ void flipIfEqual(std::string regToFlip, std::string regToCheck, std::string regT
 // Flip an entire register if a register has a value less than another register
 void flipIfLessOrEqual(std::string regToFlip, std::string regToCheck, std::string regToCheck2);
     
+// Set a blank register to i if another register is in the ith range (inclusive), assuming the ranges 
+// don't overlap, otherwise leaving it as zero
+void setValFromRangesTC(std::string regToSet, std::string regToCheck, const std::vector<std::pair<int, int>>& ranges);
+
 // Flip a register if a value is negative
 void flipIfNegTC(std::string toFlip, std::string toCheck);
 
@@ -120,15 +124,12 @@ void add(std::string reg1, std::string reg2);
 // Given two registers, add the latter to the former (TC with diff)
 void addTC(std::string reg1, std::string reg2);
 
-// Given two registers, add the latter to the former, shifted 
-void addShift(std::string reg1, std::string reg2, int shift);
-    
-// Given two registers, add the latter to the former, shifted and controlled
-void addShiftIf(std::string reg1, std::string reg2, int shift, int control);
-    
 // Given two registers, add the latter to the former, controlled
 void addIf(std::string reg1, std::string reg2, std::string control);
     
+// Given two registers, add the smaller latter to the former, assuming the rest is zero
+void addSmaller(std::string reg1, std::string reg2);
+
 // Add a value to a register if another register is all ones, wrapped
 void addWrappedIf(std::string reg, int val, std::string regIf, int minVal, int maxVal);
 
@@ -144,14 +145,22 @@ void subtractIf(std::string reg, int val, std::string regIf);
 // Subtract a value from a register if another register is all ones, wrapped
 void subtractWrappedIf(std::string reg, int val, std::string regIf, int minVal, int maxVal);
     
-// Multiply a register by another register, storing in a third
+// Multiply a register by another register, storing in a third (which must be zero)
 void multiply(std::string reg1, std::string reg2, std::string reg3);
-    
-// Multiply a register by an int, storing in a third 
-void multiply(std::string reg1, int val, std::string reg3);
-    
-// Multiply a register by an int, storing in a third (TC)
-void multiplyTC(std::string reg1, int val, std::string reg3);
+
+// Multiply a register by another register, adding to/subtracting from a third
+void multiplyAdd(std::string reg1, std::string reg2, std::string reg3);
+void multiplySubtract(std::string reg1, std::string reg2, std::string reg3);
+
+// Multiply a register by an int, storing in a second (which must be zero)
+void multiply(std::string reg1, int val, std::string reg2);
+void multiplyTC(std::string reg1, int val, std::string reg2);
+
+// Multiply a register by an int, adding to a second
+void multiplyAdd(std::string reg1, int val, std::string reg2);
+
+// Roughly how expensive the above is, i.e. how many additions are needed
+int multiplyAddCost(int val);
     
 // Shift a register left by a certain amount
 void shiftLeft(std::string reg, int shift);
@@ -180,11 +189,8 @@ void subtractTC(std::string reg1, std::string reg2);
 // Given two registers, subtract the latter from the former, controlled
 void subtractIf(std::string reg1, std::string reg2, std::string controlReg);
     
-// Given two registers, subtract the latter from the former, shifted and controlled
-void subtractShiftIf(std::string reg1, std::string reg2, int shift, int control);
-    
 // Divide a register by another register, storing in a third
-void divide(std::string divideThis, std::string byThis, std::string result, std::string remainder);
+void divide(std::string divideThis, std::string byThis, std::string result, std::string remainder, int resultBits = 0);
     
 // Flip a register if another register has a value less than another register
 void flipIfLessOrEqualTC(std::string regToFlip, std::string regToCheck, std::string regToCheck2);
@@ -215,11 +221,15 @@ int clearIf(std::string regToDelete, std::string regToCheck);
 //                 TRIG
 // ------------------------------------------
 
-// Take the cosine of a reg and put in another, shifted by some number of bits 
-void setCos(std::string reg, std::string val, int extraBits=0);
-   
-// Take the sine of a reg and put in another, shifted by some number of bits 
-void setSin(std::string reg, std::string val, int extraBits=0);
+// Flip various qubits depending on the value of a register, given a list for each possible value.
+// If the list is shorter than the number of values then it's assumed that the rest never happen
+void flipFromTable(std::string regToCheck, const std::vector<std::vector<int>>& toFlip);
+
+// Get which qubits need to be flipped to set a register to a value
+std::vector<int> qubitsForValue(std::string reg, int val);
+
+// Take the cosine and sine of an angle, each put in two registers shifted by some number of bits
+void setCosAndSin(std::string angle, std::string cosReg, std::string sinReg, int extraBits, std::string cosReg2, std::string sinReg2, int extraBits2);
 
 // ------------------------------------------
 //                 RANDOM

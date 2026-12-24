@@ -32,9 +32,6 @@ std::ostream& operator<<(std::ostream& os, const std::vector<T>& v) {
     return os;
 }
 
-// Read the output lines in the same way as the simulator
-std::vector<int> extractInfo(std::string line);
-    
 // Check for similar gates that can be combined or removed
 void optimize();
 

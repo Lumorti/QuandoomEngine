@@ -4,6 +4,17 @@
 #include "debug.h"
 #include <set>
 #include <iostream>
+#include <map>
+
+// Ancillas reserved for certain functions
+struct AncillaGroup {
+    bool isReserved = false;
+    std::set<int> ancillas;
+};
+static std::map<std::string, AncillaGroup> ancillaGroups;
+
+// Which ancillas have been used since startPeakAncilla
+static std::set<int> ancillasTouched;
 
 // Init various values in the qubit list
 void initQubitList() {
@@ -55,12 +66,6 @@ void initQubitList() {
         {"random",           {.saved = true, .amount = 10, .buffer = 0}},
 
         // For rendering
-        {"lineXWorldStart",  {.saved = true, .amount = 16, .buffer = 0}},
-        {"lineYWorldStart",  {.saved = true, .amount = 16, .buffer = 0}},
-        {"lineZWorldStart",  {.saved = true, .amount = 16, .buffer = 0}},
-        {"lineXWorldEnd",    {.saved = true, .amount = 16, .buffer = 0}},
-        {"lineYWorldEnd",    {.saved = true, .amount = 16, .buffer = 0}},
-        {"lineZWorldEnd",    {.saved = true, .amount = 16, .buffer = 0}},
         {"lineXScreenStart", {.saved = true, .amount = 10, .buffer = 0}},
         {"lineYScreenStart", {.saved = true, .amount = 10, .buffer = 0}},
         {"lineXScreenEnd",   {.saved = true, .amount = 10, .buffer = 0}},
@@ -72,13 +77,13 @@ void initQubitList() {
         {"enemyDrawZ",       {.saved = true, .amount = 23, .buffer = 0, .offset = 0, .isTC=true}},
 
         // Caching for speed
-        {"cosTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true}},
-        {"sinTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true}},
-        {"cosThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true}},
-        {"sinThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true}},
+        {"cosTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2}},
+        {"sinTheta",         {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShift+2}},
+        {"cosThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShiftSmall+2}},
+        {"sinThetaSmall",    {.saved = true, .amount = 23, .buffer = 0, .isTC=true, .signedBits = leftShiftSmall+2}},
 
         // Output and other qubits
-        {"ancilla",          {.saved = true, .amount = 7200, .buffer = 0}},
+        {"ancilla",          {.saved = true, .amount = renderOnQubits ? 1500 : 300, .buffer = 0}},
         {"garbage",          {.saved = false, .amount = screenWidth, .buffer = 0}},
         {"outputPixels",     {.saved = false, .amount = screenWidth*screenHeight, .buffer = 0}},
 
@@ -182,16 +187,18 @@ void initQubitList() {
 	
 	// Then all the non-saved qubits
 	for (auto& key : keys) {
-		if (!qubitList[key].saved && key.substr(0, 7) != "garbage") {
+		if (!qubitList[key].saved && (key != "garbage" || !renderOnQubits)) {
 			qubitList[key].start = currentPos;
 			qubitList[key].end = currentPos + qubitList[key].amount;
 			currentPos += qubitList[key].amount;
 		}
 	}
 
-    // Garbage qubits are part of the screen
-    qubitList["garbage"].start = qubitList["outputPixels"].end - screenWidth;
-    qubitList["garbage"].end = qubitList["outputPixels"].end;
+    // Garbage qubits are part of the screen, if there is one
+    if (renderOnQubits) {
+        qubitList["garbage"].start = qubitList["outputPixels"].end - screenWidth;
+        qubitList["garbage"].end = qubitList["outputPixels"].end;
+    }
 
     // Some qubit lists keep track of which qubits are currently active
     for (auto& [key, value] : qubitList) {
@@ -204,7 +211,7 @@ void initQubitList() {
 
 	// Store the total number of qubits needed
 	qubitsNeeded = currentPos;
-	nonScreenQubits = qubitsNeeded - screenWidth*screenHeight;
+	nonScreenQubits = qubitsNeeded - (renderOnQubits ? screenWidth*screenHeight : 0);
 
     // Duplicate the frame counts 
     int scaling = std::pow(2, frameDuplication);
@@ -319,6 +326,9 @@ std::string ancillaLock(int numRequired, std::string name) {
     // Set these qubits as used
     for (int i = ancStart; i < ancEnd; i++) {
         qubitList["ancilla"].used[i] = true;
+        if (recordingPeakAncilla) {
+            ancillasTouched.insert(i);
+        }
     }
 
     // Check if we've used more ancilla qubits than ever before
@@ -352,6 +362,55 @@ void ancillaFree(std::string ancName) {
         qubitList["ancilla"].used[i - qubitList["ancilla"].start] = false;
     }
     qubitList.erase(ancName);
+}
+
+// Work out which ancillas are used, based on the current registers and anything reserved
+static void updateUsedAncillas() {
+    std::vector<bool>& used = qubitList["ancilla"].used;
+    int ancillaStart = qubitList["ancilla"].start;
+    std::fill(used.begin(), used.end(), false);
+    for (auto& [key, value] : qubitList) {
+        if (key.substr(0, 7) == "ancilla" && key != "ancilla") {
+            for (int i = value.start; i < value.end; i++) {
+                used[i - ancillaStart] = true;
+            }
+        }
+    }
+    for (auto& [name, group] : ancillaGroups) {
+        if (group.isReserved) {
+            for (int ancilla : group.ancillas) {
+                used[ancilla] = true;
+            }
+        }
+    }
+}
+
+// Reserve everything used since startPeakAncilla (plus anything previously reserved with this name),
+// so that functions called whilst these ones are running don't use the same ancillas
+void ancillaReserve(std::string name) {
+    ancillaGroups[name].isReserved = true;
+    ancillaGroups[name].ancillas.insert(ancillasTouched.begin(), ancillasTouched.end());
+    ancillasTouched.clear();
+    updateUsedAncillas();
+}
+
+// Allow some ancillas to be used again, for functions which never run at the same time as these.
+// This should be followed by ancillaReserveAgain once those functions have been created
+void ancillaRelease(std::string name) {
+    ancillaGroups[name].isReserved = false;
+    updateUsedAncillas();
+}
+void ancillaReserveAgain(std::string name) {
+    ancillaGroups[name].isReserved = true;
+    updateUsedAncillas();
+}
+
+// Release everything, for checking at the end that nothing else is still in use
+void ancillaReleaseAll() {
+    for (auto& [name, group] : ancillaGroups) {
+        group.isReserved = false;
+    }
+    updateUsedAncillas();
 }
 
 // Create a subregister of a register
@@ -391,14 +450,9 @@ void stopRecording(int ind) {
     recordings[ind].second = output.size();
 }
 
-// Get the subroutine name from the index (invert the map)
+// Get the subroutine name from the index
 std::string getSubroutineNameFromIndex(int ind) {
-    for (auto& [key, value] : subroutineNameToIndex) {
-        if (value == ind) {
-            return key;
-        }
-    }
-    return "";
+    return subroutineNames[ind];
 }
 
 // Start the definition of a subroutine
@@ -412,11 +466,14 @@ void beginSubroutine(std::string name) {
         exit(1);
     }
     currentSubroutineStart = output.size();
-    subroutineNameToIndex[name+"Inv"] = subroutineLines.size();
-    subroutineNameToIndex[name] = subroutineLines.size()+1;
-    subroutineLines.push_back({});
-    subroutineLines.push_back({});
-    subroutineCallString.push_back("");
+
+    // The inverse always comes just before the actual subroutine, only filled in if needed
+    subroutineNameToIndex[name+"Inv"] = subroutines.size();
+    subroutineNameToIndex[name] = subroutines.size()+1;
+    subroutineNames.push_back(name+"Inv");
+    subroutineNames.push_back(name);
+    subroutines.push_back({});
+    subroutines.push_back({});
 }
 
 // Finish the definition of a subroutine
@@ -428,142 +485,64 @@ void endSubroutine() {
         exit(1);
     }
 
-    // Move lines into the subroutine
-    int ind = subroutineLines.size() - 1;
-    for (int i = currentSubroutineStart; i < int(output.size()); i++) {
-        subroutineLines[ind].push_back(output[i]);
+    // Move the gates into the subroutine
+    subroutines.back() = output.splitFrom(currentSubroutineStart);
+    if (optimizeGates) {
+        numGatesRemoved += optimizeCircuit(subroutines.back());
     }
-    output.erase(output.begin()+currentSubroutineStart, output.end());
-
-    // Check this line for any q[...] references
-    std::set<int> qubitsUsed;
-    if (qasmCompliant) {
-        for (size_t i = 0; i < subroutineLines[ind].size(); i++) {
-            std::string lineWithoutBrackets = "";
-            for (size_t j = 0; j < subroutineLines[ind][i].size(); j++) {
-                //if (subroutineLines[ind][i][j] == 'q') {
-                    //std::string qubitNumString = "";
-                    //for (size_t k = j+1; k < subroutineLines[ind][i].size(); k++) {
-                        //if (subroutineLines[ind][i][k] == ']' || subroutineLines[ind][i][k] == ' ') {
-                            //break;
-                        //}
-                        //if (subroutineLines[ind][i][k] != '[') {
-                            //qubitNumString += subroutineLines[ind][i][k];
-                        //}
-                    //}
-                    //int qubitNum = std::stoi(qubitNumString);
-                    //if (qubitNum <= qubitsNeeded) {
-                        //qubitsUsed.insert(qubitNum);
-                    //}
-                //}
-                if (subroutineLines[ind][i][j] != '[' && subroutineLines[ind][i][j] != ']') {
-                    lineWithoutBrackets += subroutineLines[ind][i][j];
-                }
-            }
-            subroutineLines[ind][i] = lineWithoutBrackets;
-        }
-    }
-
-    // Construct the call string and the function header
-    std::string callString = "";
-    std::string functionHeader = "gate G" + std::to_string(ind);
-    if (qasmCompliant) {
-        //int count = 0;
-        //for (auto& qubitNum : qubitsUsed) {
-            //callString += " q[" + std::to_string(qubitNum) + "]";
-            //functionHeader += " q" + std::to_string(qubitNum);
-            //if (count < int(qubitsUsed.size())-1) {
-                //functionHeader += ",";
-                //callString += ",";
-            //}
-            //count++;
-        //}
-        callString += " ALLQUBITS";
-        functionHeader += " ALLQUBITS";
-    }
-
-    // Set all the globals
-    subroutineLines[ind].insert(subroutineLines[ind].begin(), functionHeader + " {");
-    subroutineLines[ind].push_back("}");
-    subroutineCallString.push_back(callString);
+    subroutines.back().shrink();
     currentSubroutineStart = -1;
 
 }
 
 // Create the inverse of a subroutine
 void createInverse(int ind) {
-
-    // Create the new subroutine
-    if (subroutineLines[ind-1].size() > 0) {
+    if (subroutines[ind-1].size() > 0) {
         return;
     }
-    subroutineCallString[ind-1] = subroutineCallString[ind];
-    std::vector<std::string> newLines = {};
+    Circuit inverse;
+    for (size_t i = subroutines[ind].size(); i-- > 0;) {
+        GateView gate = subroutines[ind].get(i);
 
-    // Copy the lines in reverse order, changing the gate name
-    int locG = 5;
-    int endLoc = -1;
-    for (size_t j = int(locG)+1; j < subroutineLines[ind][0].size(); j++) {
-        endLoc = j;
-        if (subroutineLines[ind][0][j] == ' ') {
-            break;
+        // For any calls we need the inverse of that too
+        if (gate.type == GATE_CALL) {
+            int toCall = gate.targets[0];
+            std::vector<int> controls(gate.controls, gate.controls + gate.numControls);
+            createInverse(toCall);
+            inverse.add(GATE_CALL, controls, {toCall-1});
+        } else if (gate.type != GATE_TEXT) {
+            inverse.add(gate);
         }
-    }
-    std::string newFirstLine = "gate G" + std::to_string(ind-1) + subroutineLines[ind][0].substr(endLoc);
-    newLines.push_back(newFirstLine);
-    for (int i = int(subroutineLines[ind].size())-2; i > 0; i--) {
-        if (subroutineLines[ind][i].find("#o") == std::string::npos) {
-            newLines.push_back(subroutineLines[ind][i]);
-        }
-    }
-    newLines.push_back(subroutineLines[ind][subroutineLines[ind].size()-1]);
-    subroutineLines[ind-1] = newLines;
 
+    }
+    inverse.shrink();
+    subroutines[ind-1] = std::move(inverse);
 }
 
 // When told to uncompute the recording
 void uncomputeRecording(int ind) {
-
-    // For each line in the recording
     for (int i = recordings[ind].second-1; i >= recordings[ind].first; i--) {
+        GateView gate = output.get(i);
 
-        // Make sure it's not a debug output
-        if (output[i].find("#o") == std::string::npos) {
-            std::string lineToAdd = output[i];
-
-            // Check for subroutine calls
-            auto locG = output[i].find("G");
-            if (locG != std::string::npos) {
-
-                // Get the number of the subroutine
-                std::string funcNumString = "";
-                int endLoc = -1;
-                for (size_t j = int(locG)+1; j < output[i].size(); j++) {
-                    endLoc = j;
-                    if (output[i][j] == ' ') {
-                        break;
-                    }
-                    funcNumString += output[i][j];
-                }
-                int funcNum = std::stoi(funcNumString);
-
-                // Create a new subroutine which is the inverse of the old one
-                std::string newSubName = getSubroutineNameFromIndex(funcNum) + "Inv";
-                if (newSubName.find("drawPixel") != std::string::npos) {
-                    continue;
-                }
-                createInverse(funcNum);
-                int newSubNum = subroutineNameToIndex[newSubName];
-
-                // Replace the subroutine call with the new subroutine call
-                lineToAdd = lineToAdd.substr(0, locG) + "G" + std::to_string(newSubNum) + lineToAdd.substr(endLoc);
-
-            }
-
-            // Add the uncomputed
-            output.push_back(lineToAdd);
-
+        // No need to uncompute debug output
+        if (gate.type == GATE_TEXT) {
+            continue;
         }
+
+        // Copy it out, since the output is about to change
+        std::vector<int> controls(gate.controls, gate.controls + gate.numControls);
+        std::vector<int> targets(gate.targets, gate.targets + gate.numTargets);
+        int type = gate.type;
+
+        // If it's a call, instead call the inverse
+        if (type == GATE_CALL) {
+            if (subroutineNames[targets[0]].find("drawPixel") != std::string::npos) {
+                continue;
+            }
+            createInverse(targets[0]);
+            targets[0]--;
+        }
+        output.add(type, controls, targets);
 
     }
 }
@@ -579,52 +558,64 @@ int countUsed(std::string regName) {
     return count;
 }
 
+// Call a subroutine, with some number of qubits as controls
+static void callSubroutineWithControls(const std::string& name, const std::vector<int>& controls) {
+    auto loc = subroutineNameToIndex.find(name);
+    if (loc == subroutineNameToIndex.end()) {
+        std::cout << "ERROR: Subroutine does not exist: " << name << std::endl;
+        exit(1);
+    }
+    output.add(GATE_CALL, controls, {loc->second});
+}
+
 // Call a subroutine
 void callSubroutine(std::string name) {
+    callSubroutineWithControls(name, {});
+}
+
+// Call the inverse of a subroutine, with some number of qubits as controls
+static void callSubroutineInverseWithControls(const std::string& name, const std::vector<int>& controls) {
     if (subroutineNameToIndex.find(name) == subroutineNameToIndex.end()) {
         std::cout << "ERROR: Subroutine does not exist: " << name << std::endl;
         exit(1);
     }
-    output.push_back("G" + std::to_string(subroutineNameToIndex[name]) + subroutineCallString[subroutineNameToIndex[name]] + ";");
+    createInverse(subroutineNameToIndex[name]);
+    callSubroutineWithControls(name + "Inv", controls);
+}
+
+// Call the inverse of a subroutine
+void callSubroutineInverse(std::string name) {
+    callSubroutineInverseWithControls(name, {});
+}
+
+// Call the inverse of a subroutine conditioned on a register
+void callSubroutineInverseIf(std::string name, std::string regName) {
+    std::vector<int> controls;
+    for (int i = qubitList[regName].start; i < qubitList[regName].end; i++) {
+        controls.push_back(i);
+    }
+    callSubroutineInverseWithControls(name, controls);
 }
 
 // Call a subroutine conditioned on a register
 void callSubroutineIf(std::string name, std::string regName) {
-    if (subroutineNameToIndex.find(name) == subroutineNameToIndex.end()) {
-        std::cout << "ERROR: Subroutine does not exist: " << name << std::endl;
-        exit(1);
-    }
-    std::string gateName = "G" + std::to_string(subroutineNameToIndex[name]);
-    for (int i = qubitList[regName].start; i < qubitList[regName].end; i++) {
-        gateName = "ctrl @ " + gateName + " q[" + std::to_string(i) + "], ";
-    }
-    output.push_back(gateName + subroutineCallString[subroutineNameToIndex[name]] + ";");
+    callSubroutineIfAnd(name, {regName});
 }
 
 // Call a subroutine conditioned on a several registers
 void callSubroutineIfAnd(std::string name, std::vector<std::string> regNames) {
-    if (subroutineNameToIndex.find(name) == subroutineNameToIndex.end()) {
-        std::cout << "ERROR: Subroutine does not exist: " << name << std::endl;
-        exit(1);
-    }
-    std::string gateName = "G" + std::to_string(subroutineNameToIndex[name]);
+    std::vector<int> controls;
     for (auto& regName : regNames) {
         for (int i = qubitList[regName].start; i < qubitList[regName].end; i++) {
-            gateName = "ctrl @ " + gateName + " q[" + std::to_string(i) + "], ";
+            controls.push_back(i);
         }
     }
-    output.push_back(gateName + subroutineCallString[subroutineNameToIndex[name]] + ";");
+    callSubroutineWithControls(name, controls);
 }
 
 // Call a subroutine conditioned on a register
 void callSubroutineIf(std::string name, int controlQubit) {
-    if (subroutineNameToIndex.find(name) == subroutineNameToIndex.end()) {
-        std::cout << "ERROR: Subroutine does not exist: " << name << std::endl;
-        exit(1);
-    }
-    std::string gateName = "G" + std::to_string(subroutineNameToIndex[name]);
-    gateName = "ctrl @ " + gateName + " q[" + std::to_string(controlQubit) + "], ";
-    output.push_back(gateName + subroutineCallString[subroutineNameToIndex[name]] + ";");
+    callSubroutineWithControls(name, {controlQubit});
 }
 
 // When told to start recording peak ancilla usage
@@ -633,6 +624,7 @@ void startPeakAncilla() {
         std::cout << "ERROR: Already recording peak ancilla usage" << std::endl;
         exit(1);
     }
+    ancillasTouched.clear();
     peakAncillaUsedPrev = getNumAncillaUsed();
     peakAncillaUsedTemp = peakAncillaUsedPrev;
     recordingPeakAncilla = true;

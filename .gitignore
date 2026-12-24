@@ -1,5 +1,8 @@
 gen
 run
+/unit
+/check
+registers.txt
 *.qasm
 
 # Prerequisites

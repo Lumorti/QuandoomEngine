@@ -8,14 +8,7 @@
 
 // Hadamard gate on multiple qubits
 void h(std::vector<int> qubits) {
-    std::string qubitString = "";
-    for (size_t i = 0; i < qubits.size(); i++) {
-        qubitString += " q[" + std::to_string(qubits[i]) + "]";
-        if (i < qubits.size()-1) {
-            qubitString += ",";
-        }
-    }
-    output.push_back("h" + qubitString + ";");
+    output.add(GATE_H, {}, qubits);
 }
 
 // Hadamard gate on a single qubit
@@ -39,14 +32,7 @@ void h(std::string registerName) {
 
 // X gate on multiple qubits
 void x(std::vector<int> qubits) {
-    std::string qubitString = "";
-	for (size_t i = 0; i < qubits.size(); i++) {
-        qubitString += " q[" + std::to_string(qubits[i]) + "]";
-        if (i < qubits.size()-1) {
-            qubitString += ",";
-        }
-	}
-    output.push_back("x" + qubitString + ";");
+    output.add(GATE_X, {}, qubits);
 }
 
 // X gate on a single qubit
@@ -81,24 +67,8 @@ void x(std::vector<std::string> registerNames) {
 
 // Controlled X gate on multiple controls and multiple targets
 void cx(std::vector<int> controls, std::vector<int> targets) {
-	std::string gateName = "x";
-    std::string controlString = "";
-    std::string targetString = "";
-	for (size_t i = 0; i < controls.size(); i++) {
-		gateName = "ctrl @ " + gateName;
-		controlString += " q[" + std::to_string(controls[i]) + "]";
-        if (i < controls.size()-1 || targets.size() > 0) {
-            controlString += ",";
-        }
-	}
-    for (size_t i = 0; i < targets.size(); i++) {
-        targetString += " q[" + std::to_string(targets[i]) + "]";
-        if (i < targets.size()-1) {
-            targetString += ",";
-        }
-    }
     if (targets.size() > 0) {
-        output.push_back(gateName + controlString + targetString + ";");
+        output.add(GATE_X, controls, targets);
     }
 }
 
@@ -193,40 +163,32 @@ void cx(std::vector<std::string> controlRegisters, std::string targetRegister) {
 
 // Swap gate between two qubits
 void swap(int qubit1, int qubit2) {
-    output.push_back("ctrl @ x q[" + std::to_string(qubit1) + "], q[" + std::to_string(qubit2) + "];");
-    output.push_back("ctrl @ x q[" + std::to_string(qubit2) + "], q[" + std::to_string(qubit1) + "];");
-    output.push_back("ctrl @ x q[" + std::to_string(qubit1) + "], q[" + std::to_string(qubit2) + "];");
+    cswap(std::vector<int>{}, qubit1, qubit2);
 }
 
 // Swap gate with a single control
 void cswap(int control, int target1, int target2) {
-    output.push_back("ctrl @ ctrl @ x q[" + std::to_string(control) + "], q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
-    output.push_back("ctrl @ ctrl @ x q[" + std::to_string(control) + "], q[" + std::to_string(target2) + "], q[" + std::to_string(target1) + "];");
-    output.push_back("ctrl @ ctrl @ x q[" + std::to_string(control) + "], q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
+    cswap(std::vector<int>{control}, target1, target2);
 }
 
 // Swap gate with multiple controls
 void cswap(std::vector<int> controls, int target1, int target2) {
-    std::string gateName = "ctrl @ x";
-    for (size_t i = 0; i < controls.size(); i++) {
-        gateName = "ctrl @ " + gateName;
-        gateName += " q[" + std::to_string(controls[i]) + "],";
-    }
-    output.push_back(gateName + " q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
-    output.push_back(gateName + " q[" + std::to_string(target2) + "], q[" + std::to_string(target1) + "];");
-    output.push_back(gateName + " q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
+    std::vector<int> controls1 = controls;
+    std::vector<int> controls2 = controls;
+    controls1.push_back(target1);
+    controls2.push_back(target2);
+    cx(controls1, target2);
+    cx(controls2, target1);
+    cx(controls1, target2);
 }
 
 // Swap gate with register as the control
 void cswap(std::string controlRegister, int target1, int target2) {
-    std::string gateName = "ctrl @ x";
+    std::vector<int> controls;
     for (int i = qubitList[controlRegister].start; i < qubitList[controlRegister].end; i++) {
-        gateName = "ctrl @ " + gateName;
-        gateName += " q[" + std::to_string(i) + "],";
+        controls.push_back(i);
     }
-    output.push_back(gateName + " q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
-    output.push_back(gateName + " q[" + std::to_string(target2) + "], q[" + std::to_string(target1) + "];");
-    output.push_back(gateName + " q[" + std::to_string(target1) + "], q[" + std::to_string(target2) + "];");
+    cswap(controls, target1, target2);
 }
 
 // Swap gate between two registers

@@ -1,7 +1,31 @@
 #pragma once
+#include <functional>
 #include "globals.h"
 #include <unordered_map>
 #include <set>
+
+// Calculated quantities
+const float fovRad = fov * (M_PI / 180.0);
+const int eX = 10 + screenWidth / 2;
+const int eY = screenWidth / (2*std::tan(fovRad/2));
+const int eZ = 10 + screenHeight / 2;
+
+// Lines are only drawn if both ends are between zero and these
+const int maxLineX = screenWidth + 10;
+const int maxLineY = screenHeight + 10;
+const int nearDist = 10 * (1 << leftShift);
+const int farDist = renderDistance * (1 << leftShift);
+
+// A line in world coords, optionally with a register to add to the z of each end
+struct LineToRender {
+    std::vector<int> start;
+    std::vector<int> end;
+    std::string startAddZ = "";
+    std::string endAddZ = "";
+};
+
+// Get all of the lines that need drawing for a wall
+std::vector<LineToRender> getWallLines(const Wall& wall);
 
 // Convert a pixel coordinate to a qubit number
 int screenToQubit(int x, int y);
@@ -41,8 +65,15 @@ void drawNumber(int num, int x, int y, bool isBig=true, std::string ancilla="");
 // Draw one of the big numbers based on the value of a register
 void drawNumber(std::string num, int x, int y, bool isBig);
 	
+// Create a tree of functions, each checking a bit more of a number and then calling the next. 
+// The levels start from the most significant part, each being either a single qubit or four qubits 
+// where the first is on if the next two bits are 00, the second if 01, etc.
+// The leaf function should return the name of the function to call for a given number, or an empty 
+// string if nothing should happen, in which case that part of the tree isn't created.
+std::string functionTree(std::string name, const std::vector<std::vector<int>>& levels, const std::function<std::string(int)>& leaf, size_t level = 0, int val = 0);
+
 // Create a function to draw a pixel, top level
-void functionDrawPixel(std::string xReg, std::string yReg, std::string regName, bool peakAncilla=true);
+void functionDrawPixel(std::string xReg, std::string yReg, std::string regName);
 
 // Draw a pixel based on the values of some registers
 void drawPixel(std::string name);
@@ -74,18 +105,19 @@ void renderPoint(std::vector<int> point);
 
 // Given a start and end in world coords, draw a line relative to the player
 void renderLine(std::vector<int> start, std::vector<int> end);
-void functionRenderLine(std::string xStart, std::string yStart, std::string zStart, std::string xEnd, std::string yEnd, std::string zEnd);
+void functionRenderLine();
     
 // Function to render a sprite
-void functionRenderSprite(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord);
+void functionProjectSprite(std::string xCoord, std::string yCoord, std::string zCoord);
+void functionRenderSprite(std::string spriteName);
 
 // Given a sprite name and world location, draw it (just flat with scaling)
-void renderSprite(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord);
-void renderSpriteIf(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::string regToCheck);
+void renderSprite(std::string spriteName);
+void renderSpriteIf(std::string spriteName, std::string regToCheck);
 
 // Given a enemy name and world location, draw it (just flat with scaling)
 void functionRenderEnemy(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::vector<int> limits = {1,16,1,16});
-void renderEnemy(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::string action, std::string frame);
+void renderEnemy(std::string spriteName, std::string action, std::string frame);
 
 // Given a room object, render it if the user is in it
 void functionRenderRoom(Room room);

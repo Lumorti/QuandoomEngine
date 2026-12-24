@@ -4,15 +4,30 @@
 #include "gates.h"
 #include "binary.h"
 #include "debug.h"
+#include <map>
 
 // Function that runs all the logic for a room 
 void functionRoomLogic(std::vector<Room> rooms) {
+
+    // This never happens at the same time as any rendering, so it can use the same ancillas 
+    std::vector<std::string> renderFunctions = {"drawLine", "renderLine", "renderSprite", "renderRoom"};
+    for (auto& name : renderFunctions) {
+        ancillaRelease(name);
+    }
 
     // Keep track of ancilla usage then reserve after
     startPeakAncilla();
 
     // Reserve some ancillas here to prevent ancilla overlap later
     std::string actionValid = ancillaLock(1, "actionValid");
+    int gridQubits = std::ceil(std::log2(rayCastSections));
+    std::string playerGrid = ancillaLock(2*gridQubits, "playerGrid");
+    std::string playerGridX = subreg(playerGrid, 0, gridQubits, "subPlayerGridX");
+    std::string playerGridY = subreg(playerGrid, gridQubits, 2*gridQubits, "subPlayerGridY");
+    std::string enemyGrid = ancillaLock(2*gridQubits, "enemyGrid");
+    std::string enemyGridX = subreg(enemyGrid, 0, gridQubits, "subEnemyGridX");
+    std::string enemyGridY = subreg(enemyGrid, gridQubits, 2*gridQubits, "subEnemyGridY");
+    std::string hasNoVision = ancillaLock(1, "hasNoVision");
 
     // For each room
     for (Room room : rooms) {
@@ -296,6 +311,30 @@ void functionRoomLogic(std::vector<Room> rooms) {
 
         endSubroutine();
 
+        // The function checking if a wall is between the player and an enemy. First find where the 
+        // enemy is, then check the player location against the zones not visible from there
+        int gridSize = 1 << gridQubits;
+        std::map<int, std::vector<std::vector<int>>> notVisible;
+        for (auto& zone : room.noVisionZones) {
+            auto& table = notVisible[zone[0]*gridSize + zone[1]];
+            table.resize(gridSize*gridSize);
+            table[zone[2]*gridSize + zone[3]] = {qubitList[hasNoVision].start};
+        }
+        std::vector<std::vector<int>> gridLevels;
+        for (int i = qubitList[enemyGrid].start; i < qubitList[enemyGrid].end; i++) {
+            gridLevels.push_back({i});
+        }
+        std::string noVisionName = functionTree("checkNoVision" + std::to_string(room.id) + ",", gridLevels, [&](int val) {
+            if (notVisible.find(val) == notVisible.end()) {
+                return std::string("");
+            }
+            std::string name = "checkNoVision" + std::to_string(room.id) + "Leaf" + std::to_string(val);
+            beginSubroutine(name);
+                flipFromTable(playerGrid, notVisible[val]);
+            endSubroutine();
+            return name;
+        });
+
         // The function controlling the logic for that room
         beginSubroutine("roomLogic" + std::to_string(room.id));
 
@@ -550,25 +589,8 @@ void functionRoomLogic(std::vector<Room> rooms) {
 
             // Determine where in the grid the player is
             int rec3 = startRecording();
-            int gridQubits = std::ceil(std::log2(rayCastSections));
-            std::string playerGridX = ancillaLock(gridQubits, "playerGridX");
-            std::string playerGridY = ancillaLock(gridQubits, "playerGridY");
-            std::string playerGridLess = ancillaLock(1, "playerGridLess");
-            std::string playerGridMore = ancillaLock(1, "playerGridMore");
-            for (size_t i=0; i<room.zonesX.size(); i++) {
-                flipIfGreaterOrEqualTC(playerGridMore, "playerX", room.zonesX[i].first);
-                flipIfLessOrEqualTC(playerGridLess, "playerX", room.zonesX[i].second);
-                setValIfAnd(playerGridX, i, {playerGridMore, playerGridLess});
-                flipIfLessOrEqualTC(playerGridLess, "playerX", room.zonesX[i].second);
-                flipIfGreaterOrEqualTC(playerGridMore, "playerX", room.zonesX[i].first);
-            }
-            for (size_t i=0; i<room.zonesY.size(); i++) {
-                flipIfGreaterOrEqualTC(playerGridMore, "playerY", room.zonesY[i].first);
-                flipIfLessOrEqualTC(playerGridLess, "playerY", room.zonesY[i].second);
-                setValIfAnd(playerGridY, i, {playerGridMore, playerGridLess});
-                flipIfLessOrEqualTC(playerGridLess, "playerY", room.zonesY[i].second);
-                flipIfGreaterOrEqualTC(playerGridMore, "playerY", room.zonesY[i].first);
-            }
+            setValFromRangesTC(playerGridX, "playerX", room.zonesX);
+            setValFromRangesTC(playerGridY, "playerY", room.zonesY);
 
             // Stuff for the player shooting
             std::string frameIsGood = ancillaLock(1, "frameIsGood");
@@ -608,50 +630,15 @@ void functionRoomLogic(std::vector<Room> rooms) {
 
                 // Determine where in the grid the enemy is
                 int rec = startRecording();
-                std::string enemyGridX = ancillaLock(gridQubits, "enemyGridX");
-                std::string enemyGridY = ancillaLock(gridQubits, "enemyGridY");
                 //outputReg("enemy " + std::to_string(i) + " x = ", "enemy" + std::to_string(i) + "X", "denary");
                 //outputReg("enemy " + std::to_string(i) + " y = ", "enemy" + std::to_string(i) + "Y", "denary");
-                for (size_t k=0; k<room.zonesX.size(); k++) {
-                    flipIfGreaterOrEqualTC(playerGridMore, "enemy" + std::to_string(i) + "X", room.zonesX[k].first);
-                    flipIfLessOrEqualTC(playerGridLess, "enemy" + std::to_string(i) + "X", room.zonesX[k].second);
-                    setValIfAnd(enemyGridX, k, {playerGridMore, playerGridLess});
-                    flipIfLessOrEqualTC(playerGridLess, "enemy" + std::to_string(i) + "X", room.zonesX[k].second);
-                    flipIfGreaterOrEqualTC(playerGridMore, "enemy" + std::to_string(i) + "X", room.zonesX[k].first);
-                }
-                for (size_t k=0; k<room.zonesY.size(); k++) {
-                    flipIfGreaterOrEqualTC(playerGridMore, "enemy" + std::to_string(i) + "Y", room.zonesY[k].first);
-                    flipIfLessOrEqualTC(playerGridLess, "enemy" + std::to_string(i) + "Y", room.zonesY[k].second);
-                    setValIfAnd(enemyGridY, k, {playerGridMore, playerGridLess});
-                    flipIfLessOrEqualTC(playerGridLess, "enemy" + std::to_string(i) + "Y", room.zonesY[k].second);
-                    flipIfGreaterOrEqualTC(playerGridMore, "enemy" + std::to_string(i) + "Y", room.zonesY[k].first);
-                }
-
-                // Ancilla for each
-                std::string hasNoVision = ancillaLock(1, "hasNoVision");
-                std::string enemyXCorrect = ancillaLock(1, "enemyXCorrect");
-                std::string enemyYCorrect = ancillaLock(1, "enemyYCorrect");
-                std::string playerXCorrect = ancillaLock(1, "playerXCorrect");
-                std::string playerYCorrect = ancillaLock(1, "playerYCorrect");
-                std::vector<std::string> noVisionChecks(room.noVisionZones.size());
-                for (size_t k=0; k<room.noVisionZones.size(); k++) {
-                    noVisionChecks[k] = ancillaLock(1, "noVisionCheck"+std::to_string(k));
-                }
-
-                // Check each no vision zone
-                for (size_t k=0; k<room.noVisionZones.size(); k++) {
-                    int rec2 = startRecording();
-                    flipIfEqual(enemyXCorrect, enemyGridX, room.noVisionZones[k][0]);
-                    flipIfEqual(enemyYCorrect, enemyGridY, room.noVisionZones[k][1]);
-                    flipIfEqual(playerXCorrect, playerGridX, room.noVisionZones[k][2]);
-                    flipIfEqual(playerYCorrect, playerGridY, room.noVisionZones[k][3]);
-                    stopRecording(rec2);
-                    flipIfAnd(noVisionChecks[k], {enemyXCorrect, enemyYCorrect, playerXCorrect, playerYCorrect});
-                    uncomputeRecording(rec2);
-                }
+                setValFromRangesTC(enemyGridX, "enemy" + std::to_string(i) + "X", room.zonesX);
+                setValFromRangesTC(enemyGridY, "enemy" + std::to_string(i) + "Y", room.zonesY);
 
                 // Set the action to 0 if the player is in the no vision zone
-                flipIfOr(hasNoVision, noVisionChecks);
+                if (noVisionName != "") {
+                    callSubroutine(noVisionName);
+                }
                 stopRecording(rec);
                 clearIf("enemy" + std::to_string(i) + "Action", hasNoVision);
                 setValIf("enemy" + std::to_string(i) + "Action", 0, hasNoVision);
@@ -662,10 +649,6 @@ void functionRoomLogic(std::vector<Room> rooms) {
                 std::string diffY = ancillaLock(qubitsPer, "ancillaDiffY");
                 std::string dX = ancillaLock(qubitsPer, "ancillaDX");
                 std::string dY = ancillaLock(qubitsPer, "ancillaDY");
-                std::string diffXCos = ancillaLock(qubitsPer, "ancillaDiffXCos");
-                std::string diffXSin = ancillaLock(qubitsPer, "ancillaDiffXSin");
-                std::string diffYCos = ancillaLock(qubitsPer, "ancillaDiffYCos");
-                std::string diffYSin = ancillaLock(qubitsPer, "ancillaDiffYSin");
                 std::string eYdX = ancillaLock(qubitsPer, "ancillaEYdX");
                 std::string bX = ancillaLock(qubitsPer, "ancillaBX");
                 std::string bY = ancillaLock(qubitsPer, "ancillaBY");
@@ -678,16 +661,12 @@ void functionRoomLogic(std::vector<Room> rooms) {
                 subtractTC(diffY, "enemy" + std::to_string(i) + "Y");
 
                 // dx = diffX * cos(theta) + diffY * sin(theta)
-                multiply(diffX, "cosTheta", diffXCos);
-                multiply(diffY, "sinTheta", diffYSin);
-                copy(diffXCos, dX);
-                add(dX, diffYSin);
+                multiply(diffX, "cosTheta", dX);
+                multiplyAdd(diffY, "sinTheta", dX);
                 
                 // dy = diffY * cos(theta) - diffX * sin(theta)
-                multiply(diffY, "cosTheta", diffYCos);
-                multiply(diffX, "sinTheta", diffXSin);
-                copy(diffYCos, dY);
-                subtract(dY, diffXSin);
+                multiply(diffY, "cosTheta", dY);
+                multiplySubtract(diffX, "sinTheta", dY);
 
                 // bX = (eY*dX) / dY + eX
                 float fovRad = fov * (M_PI / 180.0);
@@ -782,10 +761,6 @@ void functionRoomLogic(std::vector<Room> rooms) {
                 ancillaFree(distance);
                 ancillaFree(dX);
                 ancillaFree(dY);
-                ancillaFree(diffXCos);
-                ancillaFree(diffXSin);
-                ancillaFree(diffYCos);
-                ancillaFree(diffYSin);
                 ancillaFree(eYdX);
                 ancillaFree(bX);
                 ancillaFree(bY);
@@ -848,17 +823,6 @@ void functionRoomLogic(std::vector<Room> rooms) {
 
                 // Free ancillas
                 uncomputeRecording(rec);
-                ancillaFree(hasNoVision);
-                ancillaFree(enemyXCorrect);
-                ancillaFree(enemyYCorrect);
-                ancillaFree(playerXCorrect);
-                ancillaFree(playerYCorrect);
-                ancillaFree(enemyGridX);
-                ancillaFree(enemyGridY);
-                for (size_t k=0; k<room.noVisionZones.size(); k++) {
-                    ancillaFree(noVisionChecks[k]);
-                }
-
             }
 
             // Free the player specific ancillas
@@ -872,10 +836,6 @@ void functionRoomLogic(std::vector<Room> rooms) {
             ancillaFree(ammoPositive);
             ancillaFree(distanceCorrect);
             ancillaFree(shootAllGood);
-            ancillaFree(playerGridX);
-            ancillaFree(playerGridY);
-            ancillaFree(playerGridLess);
-            ancillaFree(playerGridMore);
 
             // Based on the enemy action, do something
             for (size_t j=0; j<room.enemies.size(); j++) {
@@ -901,12 +861,16 @@ void functionRoomLogic(std::vector<Room> rooms) {
 
     // Free ancillas declared outside the loop
     ancillaFree(actionValid);
+    ancillaFree(playerGrid);
+    ancillaFree(enemyGrid);
+    ancillaFree(hasNoVision);
 
     // Reserve ancillas
     int ancillasUsedInFunc = stopPeakAncilla();
     std::cout << "Peak ancillas used in room logic: " << ancillasUsedInFunc << std::endl;
-    if (ancillasUsedInFunc > 0) {
-        ancillaLock(ancillasUsedInFunc, "ancillaFunctionRoomLogic");
+    ancillaReserve("roomLogic");
+    for (auto& name : renderFunctions) {
+        ancillaReserveAgain(name);
     }
 
 }
@@ -935,9 +899,13 @@ void processRoomIfInside(Room room) {
     stopRecording(zMapRec);
     callSubroutineIfAnd("renderRoom" + std::to_string(room.id), {xGreaterThanMin, xLessThanMax, yGreaterThanMin, yLessThanMax});
 
-    // Cleanup
+    // Cleanup. We can't just uncompute the checks since the player might have been moved back out of 
+    // the room if they hit a wall, which would leave these ancillas non-zero
     uncomputeRecording(zMapRec);
-    uncomputeRecording(rec);
+    clear(xGreaterThanMin);
+    clear(xLessThanMax);
+    clear(yGreaterThanMin);
+    clear(yLessThanMax);
     ancillaFree(xGreaterThanMin);
     ancillaFree(xLessThanMax);
     ancillaFree(yGreaterThanMin);

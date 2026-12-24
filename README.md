@@ -16,6 +16,11 @@ To summarize the structure (because it's still a bit spaghetti-y):
 - levels.cpp/h contains the description of the level and all of the rooms within it, as well as subroutines for checking the level validity. Realistically this should have been automated from the WAD file, but there were a lot of reversible-specific things that I needed to change, the levels are far from one-to-one
 - debug.cpp/h contains subroutines related to printing, debugging and optimising the resulting QASM file, as well as parallelisation
 - logic.cpp/h contains the game logic, such as the movement, shooting, etc.
+- circuit.cpp/h contains the compact storage for the gates, as well as the optimiser and the QASM writing
+- simulator.h contains the core of the simulator (loading and running a circuit), without any graphics
+- main.cpp contains the window and keyboard handling for the simulator
+- test/unit.cpp checks the arithmetic subroutines against normal integer maths (`make unit`, then `./unit`)
+- test/check.cpp plays a circuit without graphics, so that the gameplay of two circuits can be compared (`make check`, see the top of the file)
 
 ### Notes
 

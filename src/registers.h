@@ -23,6 +23,18 @@ std::string ancillaLock(int numRequired, std::string name = "");
 // Free a section of ancilla qubits
 void ancillaFree(std::string ancName);
 
+// Reserve everything used since startPeakAncilla (plus anything previously reserved with this name),
+// so that functions called whilst these ones are running don't use the same ancillas
+void ancillaReserve(std::string name);
+
+// Allow some ancillas to be used again, for functions which never run at the same time as these.
+// This should be followed by ancillaReserveAgain once those functions have been created
+void ancillaRelease(std::string name);
+void ancillaReserveAgain(std::string name);
+
+// Release everything, for checking at the end that nothing else is still in use
+void ancillaReleaseAll();
+
 // Create a subregister of a register
 std::string subreg(std::string regName, int start, int end);
 
@@ -55,6 +67,10 @@ void uncomputeRecording(int ind);
 
 // Call a subroutine
 void callSubroutine(std::string name);
+
+// Call the inverse of a subroutine
+void callSubroutineInverse(std::string name);
+void callSubroutineInverseIf(std::string name, std::string regName);
 
 // Call a subroutine conditioned on a register
 void callSubroutineIf(std::string name, std::string regName);

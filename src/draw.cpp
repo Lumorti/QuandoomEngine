@@ -6,14 +6,10 @@
 #include <iostream>
 #include <fstream>
 #include <map>
+#include <functional>
 
-// Calculated quantities
-const float fovRad = fov * (M_PI / 180.0);
-const int eX = 10 + screenWidth / 2;
-const int eY = screenWidth / (2*std::tan(fovRad/2));
-const int eZ = 10 + screenHeight / 2;
-const int nearDist = 10 * (1 << leftShift);
-const int farDist = renderDistance * (1 << leftShift);
+// How many pixels of a sprite to deal with at once
+const int spriteBlockSize = 16;
 
 // Convert a pixel coordinate to a qubit number
 int screenToQubit(int x, int y) {
@@ -271,12 +267,15 @@ void drawNumber(std::string num, int x, int y, bool isBig) {
     for (int i = 0; i < numDigits; i++) {
         smallRegs.push_back(ancillaLock(4));
     }
+    std::vector<std::vector<int>> digitTable(std::pow(2, qubitList[num].amount));
     for (int i = qubitList[num].min; i < qubitList[num].max; i++) {
-		std::vector<int> denaryVal = toDenary(i, numDigits);
-		for (size_t j = 0; j < denaryVal.size(); j++) {
-            setValIfEqual(smallRegs[j], denaryVal[j], num, i);
-		}
-	}
+        std::vector<int> denaryVal = toDenary(i, numDigits);
+        for (size_t j = 0; j < denaryVal.size(); j++) {
+            std::vector<int> qubits = qubitsForValue(smallRegs[j], denaryVal[j]);
+            digitTable[i].insert(digitTable[i].end(), qubits.begin(), qubits.end());
+        }
+    }
+    flipFromTable(num, digitTable);
 	for (int j = 0; j < numDigits; j++) {
 		for (int i = 0; i <= 9; i++) {
             flipIfEqual(binaryReg, smallRegs[j], i);
@@ -293,20 +292,61 @@ void drawNumber(std::string num, int x, int y, bool isBig) {
             flipIfEqual(binaryReg, smallRegs[j], i);
 		}
 	}
-	for (int i = qubitList[num].min; i < qubitList[num].max; i++) {
-		std::vector<int> denaryVal = toDenary(i, numDigits);
-		for (size_t j = 0; j < denaryVal.size(); j++) {
-            setValIfEqual(smallRegs[j], denaryVal[j], num, i);
-		}
-	}
+    flipFromTable(num, digitTable);
     ancillaFree(binaryReg);
     for (int i = 0; i < numDigits; i++) {
         ancillaFree(smallRegs[i]);
     }
 }
 
+// Create a tree of functions, each checking a bit more of a number and then calling the next. 
+// The levels start from the most significant part, each being either a single qubit or four qubits 
+// where the first is on if the next two bits are 00, the second if 01, etc.
+// The leaf function should return the name of the function to call for a given number, or an empty 
+// string if nothing should happen, in which case that part of the tree isn't created.
+std::string functionTree(std::string name, const std::vector<std::vector<int>>& levels, const std::function<std::string(int)>& leaf, size_t level, int val) {
+    if (level == levels.size()) {
+        return leaf(val);
+    }
+
+    // Create everything lower down first
+    int numOptions = levels[level].size() == 1 ? 2 : 4;
+    std::vector<std::string> children;
+    bool anyChildren = false;
+    for (int i = 0; i < numOptions; i++) {
+        children.push_back(functionTree(name + std::to_string(i), levels, leaf, level+1, val*numOptions + i));
+        anyChildren = anyChildren || children[i] != "";
+    }
+    if (!anyChildren) {
+        return "";
+    }
+
+    // Call the correct one
+    beginSubroutine(name);
+        if (numOptions == 2) {
+            int qubit = levels[level][0];
+            if (children[1] != "") {
+                callSubroutineIf(children[1], qubit);
+            }
+            if (children[0] != "") {
+                x(qubit);
+                callSubroutineIf(children[0], qubit);
+                x(qubit);
+            }
+        } else {
+            for (int i = 0; i < numOptions; i++) {
+                if (children[i] != "") {
+                    callSubroutineIf(children[i], levels[level][i]);
+                }
+            }
+        }
+    endSubroutine();
+    return name;
+
+}
+
 // Create a function to draw a pixel, top level
-void functionDrawPixel(std::string xReg, std::string yReg, std::string regName, bool peakAncilla) {
+void functionDrawPixel(std::string xReg, std::string yReg, std::string regName) {
 
     // Make sure it's only defined once
     if (subroutineNameToIndex.find("drawPixel"+regName) != subroutineNameToIndex.end()) {
@@ -314,101 +354,35 @@ void functionDrawPixel(std::string xReg, std::string yReg, std::string regName, 
         return;
     }
 
-    // Start recording the peak ancilla usage
-    if (peakAncilla) {
-        startPeakAncilla();
-    }
-
-    // Cache the indices used for the final level controls
+    // The final three x bits are all done at once
     std::cout << "Creating draw pixel functions..." << std::endl;
-    std::vector<int> controlQubits;
-    for (int l=qubitList[xReg].start; l<qubitList[xReg].end; l++) {
-        controlQubits.push_back(l);
+    int numAtOnce = 3;
+    std::vector<std::vector<int>> levels;
+    for (int i = qubitList[yReg].start; i < qubitList[yReg].end; i++) {
+        levels.push_back({i});
     }
-    for (int l=qubitList[yReg].start; l<qubitList[yReg].end; l++) {
-        controlQubits.push_back(l);
+    for (int i = qubitList[xReg].start; i < qubitList[xReg].end - numAtOnce; i++) {
+        levels.push_back({i});
     }
-
-    // For each possible value of x and y, create a function to draw a pixel
-    int totalWidth = qubitList[xReg].amount+qubitList[yReg].amount;
-    std::string drawPixelBinaries = ancillaLock(totalWidth, "ancillaDrawPixelBinaries" + regName);
-    int perLowestLevel = 3;
-    for (int i=totalWidth-perLowestLevel; i>=0; i--) {
-        for (int j=0; j<std::pow(2, i); j++) {
-
-            // Determine the function names
-            std::vector<int> asBinary = toBinary(j, i);
-            std::string funcName = "drawPixel" + regName;
-            for (size_t k=0; k<asBinary.size(); k++) {
-                funcName += std::to_string(asBinary[k]);
-            }
-            std::string funcNameIfYes = funcName + "1";
-            std::string funcNameIfNo = funcName + "0";
-
-            // Determine which qubits to affect
-            int qubitToCheck = qubitList[xReg].start + i;
-            if (i >= qubitList[xReg].amount) {
-                qubitToCheck = qubitList[yReg].start + i - qubitList[xReg].amount;
-            }
-            int qubitResult = qubitList[drawPixelBinaries].start + i;
-
-            // Check the qubit, is yes call yes, if no call no
-            if (i < totalWidth-perLowestLevel) {
-                beginSubroutine(funcName);
-                    cx(qubitToCheck, qubitResult);
-                    callSubroutineIf(funcNameIfYes, qubitResult);
-                    x(qubitResult);
-                    callSubroutineIf(funcNameIfNo, qubitResult);
-                    x(qubitResult);
-                    cx(qubitToCheck, qubitResult);
-                endSubroutine();
-            } else {
-                beginSubroutine(funcName);
-                    for (int k=0; k<std::pow(2, perLowestLevel); k++) {
-                        std::vector<int> extra = toBinary(k, perLowestLevel);
-                        std::vector<int> combined = asBinary;
-                        for (size_t l=0; l<extra.size(); l++) {
-                            combined.push_back(extra[l]);
-                        }
-                        std::vector<int> xBits;
-                        for (int l=0; l<qubitList[xReg].amount; l++) {
-                            xBits.push_back(combined[l]);
-                        }
-                        std::vector<int> yBits;
-                        for (int l=0; l<qubitList[yReg].amount; l++) {
-                            yBits.push_back(combined[l+qubitList[xReg].amount]);
-                        }
-                        int xVal = toDenary(xBits);
-                        int yVal = toDenary(yBits);
-                        if (xVal >= 0 && xVal < screenWidth && yVal >= 0 && yVal < screenHeight - barHeight) {
-                            int coordVal = screenToQubit(xVal, yVal);
-                            for (size_t l=0; l<controlQubits.size(); l++) {
-                                if (combined[l] == 0) {
-                                    x(controlQubits[l]);
-                                }
-                            }
-                            cx(controlQubits, coordVal);
-                            for (size_t l=0; l<controlQubits.size(); l++) {
-                                if (combined[l] == 0) {
-                                    x(controlQubits[l]);
-                                }
-                            }
-                        }
-                    }
-                endSubroutine();
-            }
+    int numHighX = 1 << (qubitList[xReg].amount - numAtOnce);
+    std::string lowX = subreg(xReg, qubitList[xReg].amount - numAtOnce, qubitList[xReg].amount);
+    std::string name = "drawPixel" + regName;
+    functionTree(name, levels, [&](int val) {
+        int yVal = val / numHighX;
+        int xStart = (val % numHighX) << numAtOnce;
+        if (xStart >= screenWidth || yVal >= screenHeight - barHeight) {
+            return std::string("");
         }
-    }
-
-    // Free all the ancillas
-    ancillaFree(drawPixelBinaries);
-
-    // See how many peak ancillas we used during the function
-    if (peakAncilla) {
-        int ancillasUsedInFunc = stopPeakAncilla();
-        std::cout << "Peak ancillas used in draw pixel: " << ancillasUsedInFunc << std::endl;
-        ancillaLock(ancillasUsedInFunc, "ancillaFunctionDrawPixel");
-    }
+        std::vector<std::vector<int>> toFlip(1 << numAtOnce);
+        for (int i = 0; i < int(toFlip.size()) && xStart + i < screenWidth; i++) {
+            toFlip[i] = {screenToQubit(xStart + i, yVal)};
+        }
+        std::string leafName = name + "Leaf" + std::to_string(xStart) + "," + std::to_string(yVal);
+        beginSubroutine(leafName);
+            flipFromTable(lowX, toFlip);
+        endSubroutine();
+        return leafName;
+    });
 
 }
 
@@ -452,10 +426,7 @@ void functionDrawLine(std::string startX, std::string startY, std::string endX, 
     // How much buffer we need for floating point operations with ints
     std::cout << "Creating draw line functions..." << std::endl;
     int shiftBits = 5;
-    int extraBits = 0;
-    int totalExtra = extraBits + shiftBits;
     int shiftAmount = std::pow(2, shiftBits);
-    int rec = 0;
 
     // Start recording the peak ancilla usage
     startPeakAncilla();
@@ -464,319 +435,180 @@ void functionDrawLine(std::string startX, std::string startY, std::string endX, 
     std::string startXLessThanEnd = ancillaLock(1, "ancillaStartXLessThanEnd");
     std::string startYLessThanEnd = ancillaLock(1, "ancillaStartYLessThanEnd");
     std::string diffYGreaterThanX = ancillaLock(1, "ancillaDiffYGreaterThanX");
-    std::string subX = ancillaLock(qubitList[endX].amount+totalExtra, "ancillaSubX");
-    std::string subY = ancillaLock(qubitList[endY].amount+totalExtra, "ancillaSubY");
+    std::string subX = ancillaLock(qubitList[endX].amount+shiftBits, "ancillaSubX");
+    std::string subY = ancillaLock(qubitList[endY].amount+shiftBits, "ancillaSubY");
     std::string gradient = ancillaLock(qubitList[subY].amount, "ancillaGradient");
-    std::string gradientTimesMax = ancillaLock(qubitList[subY].amount, "ancillaGradientTimesMax");
     std::string remainder = ancillaLock(qubitList[subY].amount, "ancillaRemainder");
-    std::string movingX = ancillaLock(qubitList[endY].amount+totalExtra, "ancillaMovingX");
-    std::string movingY = ancillaLock(qubitList[endY].amount+totalExtra, "ancillaMovingY");
+    std::string movingX = ancillaLock(qubitList[endX].amount+shiftBits, "ancillaMovingX");
+    std::string movingY = ancillaLock(qubitList[endY].amount+shiftBits, "ancillaMovingY");
     std::string keepDrawing = ancillaLock(1, "ancillaKeepDrawing");
 
-    // Subregs used for the third level subroutines
-    std::string xSubreg = subreg(movingX, extraBits, extraBits+qubitList[endX].amount);
-    std::string ySubreg = subreg(movingY, extraBits, extraBits+qubitList[endY].amount);
-    int maxDiag = std::sqrt(std::pow(screenWidth, 2) + std::pow(screenHeight, 2));
+    // The integer parts of the current location
+    std::string xSubreg = subreg(movingX, 0, qubitList[endX].amount);
+    std::string ySubreg = subreg(movingY, 0, qubitList[endY].amount);
+
+    // The gradient is never more than one, i.e. 100000 after shifting
+    int gradientBits = shiftBits+1;
+    std::string gradientSmall = subreg(gradient, qubitList[gradient].amount-gradientBits, qubitList[gradient].amount);
 
     // Create a function specifically for drawing pixels from the subregs
     std::string drawPixelName = "DrawLine";
-    functionDrawPixel(xSubreg, ySubreg, drawPixelName, false);
+    functionDrawPixel(xSubreg, ySubreg, drawPixelName);
 
-    // Third level subroutine 
-    beginSubroutine("drawLine,X<X,Y<Y,X<Y");
-        rec = startRecording();
-        shiftLeft(subX, shiftBits);
-        divide(subX, subY, gradient, remainder); 
-        multiply(gradient, maxDiag, gradientTimesMax); 
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits); 
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            add(movingX, gradient);
-            add(movingY, shiftAmount);
-            flipIfEqual(keepDrawing, ySubreg, endY);
-            drawPixelIf(drawPixelName, keepDrawing);
+    // Third level subroutines, for each of the possible directions
+    for (bool xIncreasing : {true, false}) {
+        for (bool yIncreasing : {true, false}) {
+            for (bool isSteep : {true, false}) {
+                std::string name = "drawLine";
+                name += xIncreasing ? ",X<X" : ",X>X";
+                name += yIncreasing ? ",Y<Y" : ",Y>Y";
+                name += isSteep ? ",X<Y" : ",X>Y";
+
+                // Each step we move by one along the longer direction and by the gradient in the other
+                std::string subLong = isSteep ? subY : subX;
+                std::string subShort = isSteep ? subX : subY;
+                std::string movingLong = isSteep ? movingY : movingX;
+                std::string movingShort = isSteep ? movingX : movingY;
+                std::string movingLongInt = isSteep ? ySubreg : xSubreg;
+                bool longIncreasing = isSteep ? yIncreasing : xIncreasing;
+                bool shortIncreasing = isSteep ? xIncreasing : yIncreasing;
+                auto step = [&]() {
+                    if (longIncreasing) {
+                        add(movingLong, shiftAmount);
+                    } else {
+                        subtract(movingLong, shiftAmount);
+                    }
+                    if (shortIncreasing) {
+                        addSmaller(movingShort, gradientSmall);
+                    } else {
+                        subtract(movingShort, gradientSmall, false);
+                    }
+                };
+                beginSubroutine(name + ",Step");
+                    step();
+                    drawPixel(drawPixelName);
+                endSubroutine();
+
+                // Do a certain number of steps, stopping once we've done as many as the length of 
+                // the line. These are in blocks so that everything after that can be skipped
+                int stepsPerBlock = 16;
+                int maxSteps = isSteep ? maxLineY : maxLineX;
+                int numBlocks = maxSteps / stepsPerBlock + 1;
+                int lengthBits = std::ceil(std::log2(maxSteps+1));
+                std::string length = subreg(subLong, qubitList[subLong].amount-lengthBits, qubitList[subLong].amount);
+                int lengthMask = (1 << lengthBits) - 1;
+                for (int block = 0; block < numBlocks; block++) {
+                    beginSubroutine(name + ",Block" + std::to_string(block));
+                        int flipped = 0;
+                        for (int i = block*stepsPerBlock+1; i <= std::min((block+1)*stepsPerBlock, maxSteps); i++) {
+                            x(qubitsForValue(length, flipped ^ (~i & lengthMask)));
+                            flipped = ~i & lengthMask;
+                            flipIf(keepDrawing, length);
+                            callSubroutineIf(name + ",Step", keepDrawing);
+                        }
+                        x(qubitsForValue(length, flipped));
+                    endSubroutine();
+                }
+
+                // The main function
+                beginSubroutine(name);
+                    int rec = startRecording();
+                    shiftLeft(subShort, shiftBits);
+                    divide(subShort, subLong, gradient, remainder, gradientBits);
+                    copy(startX, movingX);
+                    copy(startY, movingY);
+                    shiftLeft(movingX, shiftBits);
+                    shiftLeft(movingY, shiftBits);
+                    stopRecording(rec);
+                    x(keepDrawing);
+                    for (int block = 0; block < numBlocks; block++) {
+                        callSubroutineIf(name + ",Block" + std::to_string(block), keepDrawing);
+                    }
+
+                    // The above always does one fewer step than the length. After one more we've 
+                    // moved by exactly length and length*gradient = subShort - remainder
+                    step();
+                    std::string lengthFull = subreg(subLong, shiftBits, qubitList[subLong].amount);
+                    if (longIncreasing) {
+                        subtract(movingLongInt, lengthFull);
+                    } else {
+                        add(movingLongInt, lengthFull);
+                    }
+                    if (shortIncreasing) {
+                        subtract(movingShort, subShort);
+                        add(movingShort, remainder);
+                    } else {
+                        add(movingShort, subShort);
+                        subtract(movingShort, remainder);
+                    }
+                    uncomputeRecording(rec);
+                endSubroutine();
+
+            }
         }
-        subtract(movingY, shiftAmount*maxDiag);
-        subtract(movingX, gradientTimesMax, false);
-        uncomputeRecording(rec);
-    endSubroutine();
+    }
 
-    // Third level subroutine
-    beginSubroutine("drawLine,X<X,Y<Y,X>Y");
-        rec = startRecording();
-        shiftLeft(subY, shiftBits);
-        divide(subY, subX, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            add(movingX, shiftAmount);
-            add(movingY, gradient);
-            flipIfEqual(keepDrawing, xSubreg, endX);
-            drawPixelIf(drawPixelName, keepDrawing);
+    // Second level subroutines, checking which direction is longer
+    for (bool xIncreasing : {true, false}) {
+        for (bool yIncreasing : {true, false}) {
+            std::string name = "drawLine";
+            name += xIncreasing ? ",X<X" : ",X>X";
+            name += yIncreasing ? ",Y<Y" : ",Y>Y";
+            beginSubroutine(name);
+                int rec = startRecording();
+                copy(xIncreasing ? endX : startX, subX);
+                subtract(subX, xIncreasing ? startX : endX, false);
+                copy(yIncreasing ? endY : startY, subY);
+                subtract(subY, yIncreasing ? startY : endY, false);
+                flipIfLessOrEqual(diffYGreaterThanX, subX, subY);
+                stopRecording(rec);
+                callSubroutineIf(name + ",X<Y", diffYGreaterThanX);
+                x(diffYGreaterThanX);
+                callSubroutineIf(name + ",X>Y", diffYGreaterThanX);
+                x(diffYGreaterThanX);
+                uncomputeRecording(rec);
+            endSubroutine();
         }
-        subtract(movingX, shiftAmount*maxDiag);
-        subtract(movingY, gradientTimesMax, false);
-        uncomputeRecording(rec);
-    endSubroutine();
+    }
 
-    // Third level subroutine 
-    beginSubroutine("drawLine,X>X,Y<Y,X<Y");
-        rec = startRecording();
-        shiftLeft(subX, shiftBits);
-        divide(subX, subY, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            subtract(movingX, gradient, false);
-            add(movingY, shiftAmount);
-            flipIfEqual(keepDrawing, ySubreg, endY);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        add(movingX, gradientTimesMax);
-        subtract(movingY, shiftAmount*maxDiag);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Third level subroutine 
-    beginSubroutine("drawLine,X>X,Y<Y,X>Y");
-        rec = startRecording();
-        shiftLeft(subY, shiftBits);
-        divide(subY, subX, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            subtract(movingX, shiftAmount);
-            add(movingY, gradient);
-            flipIfEqual(keepDrawing, xSubreg, endX);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        add(movingX, shiftAmount*maxDiag);
-        subtract(movingY, gradientTimesMax, false);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Third level subroutine 
-    beginSubroutine("drawLine,X<X,Y>Y,X<Y");
-        rec = startRecording();
-        shiftLeft(subX, shiftBits);
-        divide(subX, subY, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            add(movingX, gradient);
-            subtract(movingY, shiftAmount);
-            flipIfEqual(keepDrawing, ySubreg, endY);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        subtract(movingX, gradientTimesMax, false);
-        add(movingY, shiftAmount*maxDiag);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Third level subroutine 
-    beginSubroutine("drawLine,X<X,Y>Y,X>Y");
-        rec = startRecording();
-        shiftLeft(subY, shiftBits);
-        divide(subY, subX, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            add(movingX, shiftAmount);
-            subtract(movingY, gradient, false);
-            flipIfEqual(keepDrawing, xSubreg, endX);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        subtract(movingX, shiftAmount*maxDiag);
-        add(movingY, gradientTimesMax);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Third level subroutine 
-    beginSubroutine("drawLine,X>X,Y>Y,X<Y");
-        rec = startRecording();
-        shiftLeft(subX, shiftBits);
-        divide(subX, subY, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            subtract(movingX, gradient, false);
-            subtract(movingY, shiftAmount);
-            flipIfEqual(keepDrawing, ySubreg, endY);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        add(movingX, gradientTimesMax);
-        add(movingY, shiftAmount*maxDiag);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Third level subroutine 
-    beginSubroutine("drawLine,X>X,Y>Y,X>Y");
-        rec = startRecording();
-        shiftLeft(subY, shiftBits);
-        divide(subY, subX, gradient, remainder);
-        multiply(gradient, maxDiag, gradientTimesMax);
-        copy(startX, movingX);
-        copy(startY, movingY);
-        shiftLeft(movingX, shiftBits);
-        shiftLeft(movingY, shiftBits);
-        stopRecording(rec);
-        x(keepDrawing);
-        for (int i=0; i<maxDiag; i++) {
-            subtract(movingX, shiftAmount);
-            subtract(movingY, gradient, false);
-            flipIfEqual(keepDrawing, xSubreg, endX);
-            drawPixelIf(drawPixelName, keepDrawing);
-        }
-        add(movingX, shiftAmount*maxDiag);
-        add(movingY, gradientTimesMax);
-        uncomputeRecording(rec);
-    endSubroutine();
-                
-    // Second level subroutine
-    beginSubroutine("drawLine,X<X,Y<Y");
-        rec = startRecording();
-        copy(endX, subX);
-        subtract(subX, startX, false);
-        copy(endY, subY);
-        subtract(subY, startY, false);
-        flipIfLessOrEqual(diffYGreaterThanX, subX, subY);
-        stopRecording(rec);
-        callSubroutineIf("drawLine,X<X,Y<Y,X<Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        callSubroutineIf("drawLine,X<X,Y<Y,X>Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        uncomputeRecording(rec);
-    endSubroutine();
+    // First level subroutines, checking whether y is increasing
+    for (std::string name : {"drawLine,X<X", "drawLine,X>X"}) {
+        beginSubroutine(name);
+            flipIfLessOrEqual(startYLessThanEnd, startY, endY);
+            callSubroutineIf(name + ",Y<Y", startYLessThanEnd);
+            x(startYLessThanEnd);
+            callSubroutineIf(name + ",Y>Y", startYLessThanEnd);
+            x(startYLessThanEnd);
+            flipIfLessOrEqual(startYLessThanEnd, startY, endY);
+        endSubroutine();
+    }
 
-    // Second level subroutine
-    beginSubroutine("drawLine,X<X,Y>Y");
-        rec = startRecording();
-        copy(endX, subX);
-        subtract(subX, startX, false);
-        copy(startY, subY);
-        subtract(subY, endY, false);
-        flipIfLessOrEqual(diffYGreaterThanX, subX, subY);
-        stopRecording(rec);
-        callSubroutineIf("drawLine,X<X,Y>Y,X<Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        callSubroutineIf("drawLine,X<X,Y>Y,X>Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        uncomputeRecording(rec);
-    endSubroutine();
-
-    // Second level subroutine
-    beginSubroutine("drawLine,X>X,Y<Y");
-        rec = startRecording();
-        copy(startX, subX);
-        subtract(subX, endX, false);
-        copy(endY, subY);
-        subtract(subY, startY, false);
-        flipIfLessOrEqual(diffYGreaterThanX, subX, subY);
-        stopRecording(rec);
-        callSubroutineIf("drawLine,X>X,Y<Y,X<Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        callSubroutineIf("drawLine,X>X,Y<Y,X>Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        uncomputeRecording(rec);
-    endSubroutine();
-
-    // Second level subroutine
-    beginSubroutine("drawLine,X>X,Y>Y");
-        rec = startRecording();
-        copy(startX, subX);
-        subtract(subX, endX, false);
-        copy(startY, subY);
-        subtract(subY, endY, false);
-        flipIfLessOrEqual(diffYGreaterThanX, subX, subY);
-        stopRecording(rec);
-        callSubroutineIf("drawLine,X>X,Y>Y,X<Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        callSubroutineIf("drawLine,X>X,Y>Y,X>Y", diffYGreaterThanX);
-        x(diffYGreaterThanX);
-        uncomputeRecording(rec);
-    endSubroutine();
-
-    // First level subroutine
-    beginSubroutine("drawLine,X<X");
-        flipIfLessOrEqual(startYLessThanEnd, startY, endY);
-        callSubroutineIf("drawLine,X<X,Y<Y", startYLessThanEnd);
-        x(startYLessThanEnd);
-        callSubroutineIf("drawLine,X<X,Y>Y", startYLessThanEnd);
-        x(startYLessThanEnd);
-        flipIfLessOrEqual(startYLessThanEnd, startY, endY);
-    endSubroutine();
-
-    // First level subroutine
-    beginSubroutine("drawLine,X>X");
-        flipIfLessOrEqual(startYLessThanEnd, startY, endY);
-        callSubroutineIf("drawLine,X>X,Y<Y", startYLessThanEnd);
-        x(startYLessThanEnd);
-        callSubroutineIf("drawLine,X>X,Y>Y", startYLessThanEnd);
-        x(startYLessThanEnd);
-        flipIfLessOrEqual(startYLessThanEnd, startY, endY);
-    endSubroutine();
-
-    // Top level subroutine
+    // Top level subroutine, checking whether x is increasing
     beginSubroutine("drawLine");
-        flipIfLessOrEqual("ancillaStartXLessThanEnd", startX, endX);
-        callSubroutineIf("drawLine,X<X", "ancillaStartXLessThanEnd");
-        x("ancillaStartXLessThanEnd");
-        callSubroutineIf("drawLine,X>X", "ancillaStartXLessThanEnd");
-        x("ancillaStartXLessThanEnd");
-        flipIfLessOrEqual("ancillaStartXLessThanEnd", startX, endX);
+        flipIfLessOrEqual(startXLessThanEnd, startX, endX);
+        callSubroutineIf("drawLine,X<X", startXLessThanEnd);
+        x(startXLessThanEnd);
+        callSubroutineIf("drawLine,X>X", startXLessThanEnd);
+        x(startXLessThanEnd);
+        flipIfLessOrEqual(startXLessThanEnd, startX, endX);
     endSubroutine();
 
     // Free all the ancillas
-    ancillaFree("ancillaStartXLessThanEnd");
-    ancillaFree("ancillaStartYLessThanEnd");
-    ancillaFree("ancillaDiffYGreaterThanX");
-    ancillaFree("ancillaSubX");
-    ancillaFree("ancillaSubY");
-    ancillaFree("ancillaGradient");
-    ancillaFree("ancillaGradientTimesMax");
-    ancillaFree("ancillaRemainder");
-    ancillaFree("ancillaMovingX");
-    ancillaFree("ancillaMovingY");
-    ancillaFree("ancillaKeepDrawing");
+    ancillaFree(startXLessThanEnd);
+    ancillaFree(startYLessThanEnd);
+    ancillaFree(diffYGreaterThanX);
+    ancillaFree(subX);
+    ancillaFree(subY);
+    ancillaFree(gradient);
+    ancillaFree(remainder);
+    ancillaFree(movingX);
+    ancillaFree(movingY);
+    ancillaFree(keepDrawing);
 
     // See how many peak ancillas we used during the function
     int ancillasUsedInFunc = stopPeakAncilla();
     std::cout << "Peak ancillas used in draw line: " << ancillasUsedInFunc << std::endl;
-    ancillaLock(ancillasUsedInFunc, "ancillaFunctionDrawLine");
+    ancillaReserve("drawLine");
 
 }
 
@@ -956,21 +788,101 @@ void renderPoint(std::vector<int> point) {
     uncomputeRecording(rec);
 }
 
-void renderLine(std::vector<int> start, std::vector<int> end) {
-    int rec = startRecording();
-    setValTC("lineXWorldStart", start[0]);
-    setValTC("lineYWorldStart", start[1]);
-    setValTC("lineZWorldStart", start[2]);
-    setValTC("lineXWorldEnd", end[0]);
-    setValTC("lineYWorldEnd", end[1]);
-    setValTC("lineZWorldEnd", end[2]);
-    stopRecording(rec);
-    callSubroutine("renderLine");
-    uncomputeRecording(rec);
+// The registers containing the location of each end of the line relative to the player
+static const std::vector<std::string> lineEnds = {"1", "2"};
+static std::string lineReg(std::string name, std::string lineEnd) {
+    return "ancillaFunctionLine" + name + lineEnd;
 }
 
-// Given a start and end in world coords, draw a line relative to the player
-void functionRenderLine(std::string xStart, std::string yStart, std::string zStart, std::string xEnd, std::string yEnd, std::string zEnd) {
+// Set up the above registers as if each end was at the origin
+static void startRenderingLines() {
+    std::string dX1 = lineReg("DX", "1");
+    std::string dY1 = lineReg("DY", "1");
+    std::string dZ1 = lineReg("DZ", "1");
+    std::string dZ1Scaled = lineReg("DZScaled", "1");
+
+    // dX = -playerX * cos(theta) - playerY * sin(theta)
+    multiplySubtract("playerX", "cosTheta", dX1);
+    multiplySubtract("playerY", "sinTheta", dX1);
+
+    // dY = -playerY * cos(theta) + playerX * sin(theta)
+    multiply("playerX", "sinTheta", dY1);
+    multiplySubtract("playerY", "cosTheta", dY1);
+
+    // dZ = playerZ, and when scaled is multiplied by 1.6 ~= 51/32
+    multiply("playerZ", 1 << leftShift, dZ1);
+    multiply("playerZ", 51, dZ1Scaled);
+
+    // Same for the other end
+    copy(dX1, lineReg("DX", "2"));
+    copy(dY1, lineReg("DY", "2"));
+    copy(dZ1, lineReg("DZ", "2"));
+    copy(dZ1Scaled, lineReg("DZScaled", "2"));
+
+}
+
+// Move one end of the line by some amount in world coords. Since the rotation is linear we only need 
+// to add the rotated difference, which is much cheaper than starting from scratch for each line 
+static void moveLineEnd(std::string lineEnd, std::vector<int> from, std::vector<int> to) {
+    int diffX = to[0] - from[0];
+    int diffY = to[1] - from[1];
+    int diffZ = to[2] - from[2];
+    multiplyAdd("cosTheta", diffX, lineReg("DX", lineEnd));
+    multiplyAdd("sinTheta", diffY, lineReg("DX", lineEnd));
+    multiplyAdd("cosTheta", diffY, lineReg("DY", lineEnd));
+    multiplyAdd("sinTheta", -diffX, lineReg("DY", lineEnd));
+    addTC(lineReg("DZ", lineEnd), -diffZ * (1 << leftShift));
+    addTC(lineReg("DZScaled", lineEnd), -diffZ * 51);
+}
+
+// Roughly how expensive the above is
+static int moveLineEndCost(std::vector<int> from, std::vector<int> to) {
+    return 2*multiplyAddCost(to[0] - from[0]) + 2*multiplyAddCost(to[1] - from[1]) + (to[2] != from[2] ? 1 : 0);
+}
+
+// Render a number of lines, needing startRenderingLines first. The order doesn't matter, so keep 
+// doing whichever is the cheapest to get to from the previous
+static void renderLines(std::vector<LineToRender> lines) {
+    std::vector<int> origin = {0, 0, 0};
+    std::vector<int> start = origin;
+    std::vector<int> end = origin;
+    while (lines.size() > 0) {
+        int best = 0;
+        int bestCost = -1;
+        for (size_t i = 0; i < lines.size(); i++) {
+            int cost = moveLineEndCost(start, lines[i].start) + moveLineEndCost(end, lines[i].end);
+            if (bestCost == -1 || cost < bestCost) {
+                best = i;
+                bestCost = cost;
+            }
+        }
+        LineToRender line = lines[best];
+        lines.erase(lines.begin() + best);
+        moveLineEnd("1", start, line.start);
+        moveLineEnd("2", end, line.end);
+        start = line.start;
+        end = line.end;
+
+        // Things like doors might not have a fixed height
+        int rec = startRecording();
+        if (line.startAddZ != "") {
+            multiplyAdd(line.startAddZ, -(1 << leftShift), lineReg("DZ", "1"));
+            multiplyAdd(line.startAddZ, -51, lineReg("DZScaled", "1"));
+        }
+        if (line.endAddZ != "") {
+            multiplyAdd(line.endAddZ, -(1 << leftShift), lineReg("DZ", "2"));
+            multiplyAdd(line.endAddZ, -51, lineReg("DZScaled", "2"));
+        }
+        stopRecording(rec);
+        callSubroutine("renderLine");
+        uncomputeRecording(rec);
+    }
+    moveLineEnd("1", start, origin);
+    moveLineEnd("2", end, origin);
+}
+
+// Create the function to draw a line, given the location of each end relative to the player
+void functionRenderLine() {
 
     // Requires draw line function
     functionDrawLine("lineXScreenStart", "lineYScreenStart", "lineXScreenEnd", "lineYScreenEnd");
@@ -978,21 +890,22 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
     // Screen settings based on the FOV
     int clipShift = 5;
     
+    // The location of each end is kept from one line to the next
+    for (auto& lineEnd : lineEnds) {
+        ancillaLock(qubitsPer, lineReg("DX", lineEnd));
+        ancillaLock(qubitsPer, lineReg("DY", lineEnd));
+        ancillaLock(qubitsPer, lineReg("DZ", lineEnd));
+        ancillaLock(qubitsPer, lineReg("DZScaled", lineEnd));
+    }
+
     // Start recording the peak ancilla usage
     startPeakAncilla();
 
     // Define all the ancillas we need for the first
-    std::string diffX1 = ancillaLock(qubitsPer, "ancillaDiffX1");
-    std::string diffY1 = ancillaLock(qubitsPer, "ancillaDiffY1");
-    std::string diffZ1 = ancillaLock(qubitsPer, "ancillaDiffZ1");
-    std::string dX1 = ancillaLock(qubitsPer, "ancillaDX1");
-    std::string dY1 = ancillaLock(qubitsPer, "ancillaDY1");
-    std::string dZ1 = ancillaLock(qubitsPer, "ancillaDZ1");
-    std::string dZ1Scaled = ancillaLock(qubitsPer, "ancillaDZ1Scaled");
-    std::string diffXCos1 = ancillaLock(qubitsPer, "ancillaDiffXCos1");
-    std::string diffXSin1 = ancillaLock(qubitsPer, "ancillaDiffXSin1");
-    std::string diffYCos1 = ancillaLock(qubitsPer, "ancillaDiffYCos1");
-    std::string diffYSin1 = ancillaLock(qubitsPer, "ancillaDiffYSin1");
+    std::string dX1 = lineReg("DX", "1");
+    std::string dY1 = lineReg("DY", "1");
+    std::string dZ1 = lineReg("DZ", "1");
+    std::string dZ1Scaled = lineReg("DZScaled", "1");
     std::string eYdX1 = ancillaLock(qubitsPer, "ancillaEYdX1");
     std::string eYdZ1 = ancillaLock(qubitsPer, "ancillaEYdZ1");
     std::string bX1 = ancillaLock(qubitsPer, "ancillaBX1");
@@ -1001,17 +914,10 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
     std::string rem21 = ancillaLock(qubitsPer, "ancillaRem21");
 
     // Define all the ancillas we need for the second
-    std::string diffX2 = ancillaLock(qubitsPer, "ancillaDiffX2");
-    std::string diffY2 = ancillaLock(qubitsPer, "ancillaDiffY2");
-    std::string diffZ2 = ancillaLock(qubitsPer, "ancillaDiffZ2");
-    std::string dX2 = ancillaLock(qubitsPer, "ancillaDX2");
-    std::string dY2 = ancillaLock(qubitsPer, "ancillaDY2");
-    std::string dZ2 = ancillaLock(qubitsPer, "ancillaDZ2");
-    std::string dZ2Scaled = ancillaLock(qubitsPer, "ancillaDZ2Scaled");
-    std::string diffXCos2 = ancillaLock(qubitsPer, "ancillaDiffXCos2");
-    std::string diffXSin2 = ancillaLock(qubitsPer, "ancillaDiffXSin2");
-    std::string diffYCos2 = ancillaLock(qubitsPer, "ancillaDiffYCos2");
-    std::string diffYSin2 = ancillaLock(qubitsPer, "ancillaDiffYSin2");
+    std::string dX2 = lineReg("DX", "2");
+    std::string dY2 = lineReg("DY", "2");
+    std::string dZ2 = lineReg("DZ", "2");
+    std::string dZ2Scaled = lineReg("DZScaled", "2");
     std::string eYdX2 = ancillaLock(qubitsPer, "ancillaEYdX2");
     std::string eYdZ2 = ancillaLock(qubitsPer, "ancillaEYdZ2");
     std::string bX2 = ancillaLock(qubitsPer, "ancillaBX2");
@@ -1894,78 +1800,72 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
 
     endSubroutine();
 
+    // The function for clipping a line against each plane
+    beginSubroutine("renderLineClip");
+
+        // Calculate the gradient of the line and then clip
+        callSubroutine("renderLineShared");
+
+        // Check, clip, check clip etc. 
+
+        neg(dY1);
+        neg(dY2);
+        flipIfLessOrEqualTC(out2Top1, dZ1Scaled, dY1);
+        flipIfLessOrEqualTC(out2Top2, dZ2Scaled, dY2);
+        neg(dY1);
+        neg(dY2);
+        callSubroutineIf("renderLineTop1", out2Top1);
+        callSubroutineIf("renderLineTop2", out2Top2);
+
+        flipIfGreaterOrEqualTC(out2Bottom1, dZ1Scaled, dY1);
+        flipIfGreaterOrEqualTC(out2Bottom2, dZ2Scaled, dY2);
+        callSubroutineIf("renderLineBottom1", out2Bottom1);
+        callSubroutineIf("renderLineBottom2", out2Bottom2);
+
+        flipIfLessOrEqualTC(out2Near1, dY1, nearDist);
+        flipIfLessOrEqualTC(out2Near2, dY2, nearDist);
+        callSubroutineIf("renderLineNear1", out2Near1);
+        callSubroutineIf("renderLineNear2", out2Near2);
+
+        flipIfGreaterOrEqualTC(out2Far1, dY1, farDist);
+        flipIfGreaterOrEqualTC(out2Far2, dY2, farDist);
+        callSubroutineIf("renderLineFar1", outFar1);
+        callSubroutineIf("renderLineFar2", outFar2);
+
+        flipIfGreaterOrEqualTC(out2Right1, dX1, dY1);
+        flipIfGreaterOrEqualTC(out2Right2, dX2, dY2);
+        callSubroutineIf("renderLineRight1", out2Right1);
+        callSubroutineIf("renderLineRight2", out2Right2);
+
+        neg(dY1);
+        neg(dY2);
+        flipIfLessOrEqualTC(out2Left1, dX1, dY1);
+        flipIfLessOrEqualTC(out2Left2, dX2, dY2);
+        neg(dY1);
+        neg(dY2);
+        callSubroutineIf("renderLineLeft1", out2Left1);
+        callSubroutineIf("renderLineLeft2", out2Left2);
+
+        //outputReg("secondary checks");
+        //outputReg("out2Right1 = ", out2Right1, "binary");
+        //outputReg("out2Right2 = ", out2Right2, "binary");
+        //outputReg("out2Left1 = ", out2Left1, "binary");
+        //outputReg("out2Left2 = ", out2Left2, "binary");
+        //outputReg("out2Top1 = ", out2Top1, "binary");
+        //outputReg("out2Top2 = ", out2Top2, "binary");
+        //outputReg("out2Bottom1 = ", out2Bottom1, "binary");
+        //outputReg("out2Bottom2 = ", out2Bottom2, "binary");
+
+    endSubroutine();
+
     // The main outer function
     beginSubroutine("renderLine");
     
         // Start the recording
         int rec = startRecording();
 
-        // diff1 = a1 - c
-        copyTC(xStart, diffX1);
-        copyTC(yStart, diffY1);
-        copyTC(zStart, diffZ1);
-        subtract(diffX1, "playerX");
-        subtract(diffY1, "playerY");
-        subtract(diffZ1, "playerZ");
-
-        // diff2 = a2 - c
-        copyTC(xEnd, diffX2);
-        copyTC(yEnd, diffY2);
-        copyTC(zEnd, diffZ2);
-        subtract(diffX2, "playerX");
-        subtract(diffY2, "playerY");
-        subtract(diffZ2, "playerZ");
-
-        // dX = diffX1 * cos(theta) + diffY1 * sin(theta)
-        multiply(diffX1, "cosTheta", diffXCos1);
-        multiply(diffY1, "sinTheta", diffYSin1);
-        copy(diffXCos1, dX1);
-        add(dX1, diffYSin1);
-
-        // dX2 = diffX2 * cos(theta) + diffY2 * sin(theta)
-        multiply(diffX2, "cosTheta", diffXCos2);
-        multiply(diffY2, "sinTheta", diffYSin2);
-        copy(diffXCos2, dX2);
-        add(dX2, diffYSin2);
-        
-        // dY1 = diffY1 * cos(theta) - diffX1 * sin(theta)
-        multiply(diffY1, "cosTheta", diffYCos1);
-        multiply(diffX1, "sinTheta", diffXSin1);
-        copy(diffYCos1, dY1);
-        subtract(dY1, diffXSin1);
-
-        // dY2 = diffY2 * cos(theta) - diffX2 * sin(theta)
-        multiply(diffY2, "cosTheta", diffYCos2);
-        multiply(diffX2, "sinTheta", diffXSin2);
-        copy(diffYCos2, dY2);
-        subtract(dY2, diffXSin2);
-
-        // dZ1 = diffZ1
-        copy(diffZ1, dZ1);
-        shiftLeftTC(dZ1, leftShift);
-        neg(dZ1);
-
-        // dZ2 = diffZ2
-        copy(diffZ2, dZ2);
-        shiftLeftTC(dZ2, leftShift);
-        neg(dZ2);
-
-        // dZ1 scaled = dZ1 * 1.6 ~= dZ1 * 51/32
-        multiply(diffZ1, 51, dZ1Scaled);
-        neg(dZ1Scaled);
-
-        // dZ2 scaled = dZ2 * 1.6 ~= dZ2 * 51/32
-        multiply(diffZ2, 51, dZ2Scaled);
-        neg(dZ2Scaled);
-
         if (debugRender) {
             outputReg();
-            outputReg("xStart = ", xStart, "denaryTC");
-            outputReg("yStart = ", yStart, "denaryTC");
-            outputReg("zStart = ", zStart, "denaryTC");
-            outputReg("xEnd = ", xEnd, "denaryTC");
-            outputReg("yEnd = ", yEnd, "denaryTC");
-            outputReg("zEnd = ", zEnd, "denaryTC");
             outputReg("dX1 = ", dX1, "denaryTC");
             outputReg("dY1 = ", dY1, "denaryTC");
             outputReg("dZ1 = ", dZ1, "denaryTC");
@@ -2031,65 +1931,15 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
         //outputReg("shouldDraw = ", shouldDraw, "binary");
         //outputReg();
             
-        // If need clipping, calculate the gradient of the line and then clip
-        callSubroutineIfAnd("renderLineShared", {shouldDraw, needClipping});
-
-        // Check, clip, check clip etc. 
-
-        neg(dY1);
-        neg(dY2);
-        flipIfLessOrEqualTC(out2Top1, dZ1Scaled, dY1);
-        flipIfLessOrEqualTC(out2Top2, dZ2Scaled, dY2);
-        neg(dY1);
-        neg(dY2);
-        callSubroutineIfAnd("renderLineTop1", {shouldDraw, needClipping, out2Top1});
-        callSubroutineIfAnd("renderLineTop2", {shouldDraw, needClipping, out2Top2});
-
-        flipIfGreaterOrEqualTC(out2Bottom1, dZ1Scaled, dY1);
-        flipIfGreaterOrEqualTC(out2Bottom2, dZ2Scaled, dY2);
-        callSubroutineIfAnd("renderLineBottom1", {shouldDraw, needClipping, out2Bottom1});
-        callSubroutineIfAnd("renderLineBottom2", {shouldDraw, needClipping, out2Bottom2});
-
-        flipIfLessOrEqualTC(out2Near1, dY1, nearDist);
-        flipIfLessOrEqualTC(out2Near2, dY2, nearDist);
-        callSubroutineIfAnd("renderLineNear1", {shouldDraw, needClipping, out2Near1});
-        callSubroutineIfAnd("renderLineNear2", {shouldDraw, needClipping, out2Near2});
-
-        flipIfGreaterOrEqualTC(out2Far1, dY1, farDist);
-        flipIfGreaterOrEqualTC(out2Far2, dY2, farDist);
-        callSubroutineIfAnd("renderLineFar1", {shouldDraw, needClipping, outFar1});
-        callSubroutineIfAnd("renderLineFar2", {shouldDraw, needClipping, outFar2});
-
-        flipIfGreaterOrEqualTC(out2Right1, dX1, dY1);
-        flipIfGreaterOrEqualTC(out2Right2, dX2, dY2);
-        callSubroutineIfAnd("renderLineRight1", {shouldDraw, needClipping, out2Right1});
-        callSubroutineIfAnd("renderLineRight2", {shouldDraw, needClipping, out2Right2});
-
-        neg(dY1);
-        neg(dY2);
-        flipIfLessOrEqualTC(out2Left1, dX1, dY1);
-        flipIfLessOrEqualTC(out2Left2, dX2, dY2);
-        neg(dY1);
-        neg(dY2);
-        callSubroutineIfAnd("renderLineLeft1", {shouldDraw, needClipping, out2Left1});
-        callSubroutineIfAnd("renderLineLeft2", {shouldDraw, needClipping, out2Left2});
-
-        //outputReg("secondary checks");
-        //outputReg("out2Right1 = ", out2Right1, "binary");
-        //outputReg("out2Right2 = ", out2Right2, "binary");
-        //outputReg("out2Left1 = ", out2Left1, "binary");
-        //outputReg("out2Left2 = ", out2Left2, "binary");
-        //outputReg("out2Top1 = ", out2Top1, "binary");
-        //outputReg("out2Top2 = ", out2Top2, "binary");
-        //outputReg("out2Bottom1 = ", out2Bottom1, "binary");
-        //outputReg("out2Bottom2 = ", out2Bottom2, "binary");
+        // If need clipping, clip against each plane
+        callSubroutineIfAnd("renderLineClip", {shouldDraw, needClipping});
 
         // Render the point if we should
         callSubroutineIf("renderLineInside", shouldDraw);
 
         // Draw the line
         stopRecording(rec);
-        drawLineIfValid(shouldDraw, 0, screenWidth+10, 0, screenHeight+10, "lineXScreenStart", "lineYScreenStart", "lineXScreenEnd", "lineYScreenEnd");
+        drawLineIfValid(shouldDraw, 0, maxLineX, 0, maxLineY, "lineXScreenStart", "lineYScreenStart", "lineXScreenEnd", "lineYScreenEnd");
 
         // Uncompute everything, including the called functions
         uncomputeRecording(rec);
@@ -2163,17 +2013,6 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
     ancillaFree(tSwapFar2);
 
     // Free ancillas for the first coord
-    ancillaFree(diffX1);
-    ancillaFree(diffY1);
-    ancillaFree(diffZ1);
-    ancillaFree(dX1);
-    ancillaFree(dY1);
-    ancillaFree(dZ1);
-    ancillaFree(dZ1Scaled);
-    ancillaFree(diffXCos1);
-    ancillaFree(diffXSin1);
-    ancillaFree(diffYCos1);
-    ancillaFree(diffYSin1);
     ancillaFree(eYdX1);
     ancillaFree(eYdZ1);
     ancillaFree(bX1);
@@ -2182,17 +2021,6 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
     ancillaFree(rem21);
 
     // Free ancillas for the second coord
-    ancillaFree(diffX2);
-    ancillaFree(diffY2);
-    ancillaFree(diffZ2);
-    ancillaFree(dX2);
-    ancillaFree(dY2);
-    ancillaFree(dZ2);
-    ancillaFree(dZ2Scaled);
-    ancillaFree(diffXCos2);
-    ancillaFree(diffXSin2);
-    ancillaFree(diffYCos2);
-    ancillaFree(diffYSin2);
     ancillaFree(eYdX2);
     ancillaFree(eYdZ2);
     ancillaFree(bX2);
@@ -2203,111 +2031,156 @@ void functionRenderLine(std::string xStart, std::string yStart, std::string zSta
     // See how many peak ancillas we used during the function
     int ancillasUsedInFunc = stopPeakAncilla();
     std::cout << "Peak ancillas used in render line: " << ancillasUsedInFunc << std::endl;
-    ancillaLock(ancillasUsedInFunc, "ancillaFunctionRenderLine");
+    ancillaReserve("renderLine");
 
 }
 
-// Function to render a sprite
-void functionRenderSprite(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord) {
+// Create the functions needed to quickly draw sprites. To draw a row of a sprite the pattern is 
+// first set in a register, then copied to the correct place in another register as big as a row of 
+// the screen, before then being copied to the correct row on the screen. 
+void functionDrawSpriteRow(std::string xReg, std::string yReg) {
+    if (subroutineNameToIndex.find("drawSpriteRow") != subroutineNameToIndex.end()) {
+        return;
+    }
+    std::cout << "Creating draw sprite functions..." << std::endl;
 
-    // Need draw pixel if not already defined
-    functionDrawPixel("pixelToDrawX", "pixelToDrawY", "Main");
+    // Everything is split into blocks, each with a qubit saying whether it's used
+    int numBlocks = (maxSpriteHeight + spriteBlockSize - 1) / spriteBlockSize;
+    int numColumns = (screenWidth + spriteBlockSize - 1) / spriteBlockSize;
+    std::string pattern = ancillaLock(numBlocks*spriteBlockSize, "ancillaFunctionSpritePattern");
+    std::string patternUsed = ancillaLock(numBlocks, "ancillaFunctionSpritePatternUsed");
+    std::string row = ancillaLock(screenWidth, "ancillaFunctionSpriteRow");
+    std::string rowUsed = ancillaLock(numColumns, "ancillaFunctionSpriteRowUsed");
+    int patternStart = qubitList[pattern].start;
+    int patternUsedStart = qubitList[patternUsed].start;
+    int rowStart = qubitList[row].start;
+    int rowUsedStart = qubitList[rowUsed].start;
 
-    // Define all the ancillas we need
-    std::string diffX = ancillaLock(qubitsPer, "ancillaDiffX");
-    std::string diffY = ancillaLock(qubitsPer, "ancillaDiffY");
-    std::string diffZ = ancillaLock(qubitsPer, "ancillaDiffZ");
-    std::string dX = ancillaLock(qubitsPer, "ancillaDX");
-    std::string dY = ancillaLock(qubitsPer, "ancillaDY");
-    std::string dZ = ancillaLock(qubitsPer, "ancillaDZ");
-    std::string dZ2 = ancillaLock(qubitsPer, "ancillaDZ2");
-    std::string diffXCos = ancillaLock(qubitsPer, "ancillaDiffXCos");
-    std::string diffXSin = ancillaLock(qubitsPer, "ancillaDiffXSin");
-    std::string diffYCos = ancillaLock(qubitsPer, "ancillaDiffYCos");
-    std::string diffYSin = ancillaLock(qubitsPer, "ancillaDiffYSin");
-    std::string eYdX = ancillaLock(qubitsPer, "ancillaEYdX");
-    std::string eYdZ = ancillaLock(qubitsPer, "ancillaEYdZ");
-    std::string eYdZ2 = ancillaLock(qubitsPer, "ancillaEYdZ2");
-    std::string bX = ancillaLock(qubitsPer, "ancillaBX");
-    std::string bY = ancillaLock(qubitsPer, "ancillaBY");
-    std::string bY2 = ancillaLock(qubitsPer, "ancillaBY2");
-    std::string rem1 = ancillaLock(qubitsPer, "ancillaRem1");
-    std::string rem2 = ancillaLock(qubitsPer, "ancillaRem2");
-    std::string rem3 = ancillaLock(qubitsPer, "ancillaRem3");
-    std::string spriteSize = ancillaLock(qubitsPer, "ancillaSpriteSize");
-    std::string shouldDraw = ancillaLock(6, "ancillaShouldDraw");
-
-    // The functions for drawing each sprite
-    for (int i = 1; i <= maxSpriteHeight; i++) {
-
-        // Check that the sprite exists
-        std::string spriteNamePlusSize = spriteName + "-" + std::to_string(i);
-        if (spriteList.find(spriteNamePlusSize) == spriteList.end()) {
-            std::cout << "Sprite " << spriteNamePlusSize << " not found" << std::endl;
+    // Since the x value is the same for the whole sprite, for each pair of bits we first set one of 
+    // four qubits depending on the value 
+    int numPairs = qubitList[xReg].amount / 2;
+    std::string xDecoded = ancillaLock(numPairs*4, "ancillaFunctionSpriteXDecoded");
+    std::vector<std::vector<int>> xLevels;
+    beginSubroutine("spriteDecodeX");
+        for (int i = 0; i < numPairs; i++) {
+            int start = qubitList[xDecoded].start + 4*i;
+            xLevels.push_back({start, start+1, start+2, start+3});
+            flipFromTable(subreg(xReg, 2*i, 2*i+2), {{start}, {start+1}, {start+2}, {start+3}});
         }
-        int halfSize = i/2;
+    endSubroutine();
 
-        // The inner function for drawing the sprite
-        std::cout << "Creating function for sprite " << spriteNamePlusSize << "         \r" << std::flush;
-        beginSubroutine("drawSprite" + spriteName + "-" + std::to_string(i));
-            copy(bX, "pixelToDrawX");
-            copy(bY2, "pixelToDrawY");
-            subtract("pixelToDrawX", halfSize);
-            int lastX = 0;
-            int lastY = 0;
-            for (int j=0; j<int(spriteList[spriteNamePlusSize].size()); j++) {
-                for (int k=0; k<int(spriteList[spriteNamePlusSize][j].size()); k++) {
-                    if (spriteList[spriteNamePlusSize][k][j]) {
-                        addTC("pixelToDrawX", k-lastX);
-                        addTC("pixelToDrawY", j-lastY);
-                        drawPixel("Main");
-                        lastX = k;
-                        lastY = j;
+    // Copy the pattern to the correct place in the row
+    int xRange = 1 << qubitList[xReg].amount;
+    functionTree("spritePatternToRow", xLevels, [&](int val) {
+        int xStart = val < screenWidth ? val : val - xRange;
+        if (xStart <= -maxSpriteHeight) {
+            return std::string("");
+        }
+        std::string leafName = "spritePatternToRowLeaf" + std::to_string(xStart);
+        std::vector<int> visibleBlocks;
+        for (int i = 0; i < numBlocks; i++) {
+            int blockStart = xStart + i*spriteBlockSize;
+            if (blockStart + spriteBlockSize <= 0 || blockStart >= screenWidth) {
+                continue;
+            }
+            visibleBlocks.push_back(i);
+            beginSubroutine(leafName + "Block" + std::to_string(i));
+                for (int j = 0; j < spriteBlockSize; j++) {
+                    if (blockStart + j >= 0 && blockStart + j < screenWidth) {
+                        cx(patternStart + i*spriteBlockSize + j, rowStart + blockStart + j);
                     }
                 }
+            endSubroutine();
+        }
+        beginSubroutine(leafName);
+            for (int i : visibleBlocks) {
+                callSubroutineIf(leafName + "Block" + std::to_string(i), patternUsedStart + i);
             }
-            subtract("pixelToDrawY", lastY);
-            addTC("pixelToDrawX", halfSize-lastX);
-            copy(bX, "pixelToDrawX");
-            copy(bY2, "pixelToDrawY");
         endSubroutine();
+        return leafName;
+    });
+
+    // Check which columns of the screen are needed
+    beginSubroutine("spriteCheckColumns");
+        x(row);
+        for (int i = 0; i < numColumns; i++) {
+            std::vector<int> controls;
+            for (int j = i*spriteBlockSize; j < std::min((i+1)*spriteBlockSize, screenWidth); j++) {
+                controls.push_back(rowStart + j);
+            }
+            cx(controls, rowUsedStart + i);
+        }
+        x(row);
+        x(rowUsed);
+    endSubroutine();
+
+    // Copy the row to the correct place on the screen
+    std::vector<std::vector<int>> yLevels;
+    for (int i = qubitList[yReg].start; i < qubitList[yReg].end; i++) {
+        yLevels.push_back({i});
     }
-    std::cout << std::endl;
+    functionTree("spriteRowToScreen", yLevels, [&](int val) {
+        if (val >= screenHeight - barHeight) {
+            return std::string("");
+        }
+        std::string leafName = "spriteRowToScreenLeaf" + std::to_string(val);
+        for (int i = 0; i < numColumns; i++) {
+            beginSubroutine(leafName + "Column" + std::to_string(i));
+                for (int j = i*spriteBlockSize; j < std::min((i+1)*spriteBlockSize, screenWidth); j++) {
+                    cx(rowStart + j, screenToQubit(j, val));
+                }
+            endSubroutine();
+        }
+        beginSubroutine(leafName);
+            for (int i = 0; i < numColumns; i++) {
+                callSubroutineIf(leafName + "Column" + std::to_string(i), rowUsedStart + i);
+            }
+        endSubroutine();
+        return leafName;
+    });
 
-    // The main outer function
-    beginSubroutine("renderSprite" + spriteName + xCoord + yCoord + zCoord);
+    // Do both of the above, then move down
+    beginSubroutine("drawSpriteRow");
+        callSubroutine("spritePatternToRow");
+        callSubroutine("spriteRowToScreen");
+        add(yReg, 1);
+    endSubroutine();
 
-        // Start recording 
-        int rec = startRecording();
+}
 
-        // diff = a - c
-        copyTC(xCoord, diffX);
-        copyTC(yCoord, diffY);
-        copyTC(zCoord, diffZ);
-        subtract(diffX, "playerX");
-        subtract(diffY, "playerY");
-        subtract(diffZ, "playerZ");
+// Create the functions to work out where on the screen a sprite should be, which are the same
+// for every sprite. The results are left in various ancillas, so these aren't freed
+void functionProjectSprite(std::string xCoord, std::string yCoord, std::string zCoord) {
+    if (subroutineNameToIndex.find("projectSprite") != subroutineNameToIndex.end()) {
+        return;
+    }
 
-        // dx = diffX * cos(theta) + diffY * sin(theta)
-        multiply(diffX, "cosTheta", diffXCos);
-        multiply(diffY, "sinTheta", diffYSin);
-        copy(diffXCos, dX);
-        add(dX, diffYSin);
-        
-        // dy = diffY * cos(theta) - diffX * sin(theta)
-        multiply(diffY, "cosTheta", diffYCos);
-        multiply(diffX, "sinTheta", diffXSin);
-        copy(diffYCos, dY);
-        subtract(dY, diffXSin);
+    // Define all the ancillas we need
+    std::string diffX = ancillaLock(qubitsPer, "ancillaFunctionSpriteDiffX");
+    std::string diffY = ancillaLock(qubitsPer, "ancillaFunctionSpriteDiffY");
+    std::string diffZ = ancillaLock(qubitsPer, "ancillaFunctionSpriteDiffZ");
+    std::string dX = ancillaLock(qubitsPer, "ancillaFunctionSpriteDX");
+    std::string dY = ancillaLock(qubitsPer, "ancillaFunctionSpriteDY");
+    std::string dZ = ancillaLock(qubitsPer, "ancillaFunctionSpriteDZ");
+    std::string dZ2 = ancillaLock(qubitsPer, "ancillaFunctionSpriteDZ2");
+    std::string eYdX = ancillaLock(qubitsPer, "ancillaFunctionSpriteEYdX");
+    std::string eYdZ = ancillaLock(qubitsPer, "ancillaFunctionSpriteEYdZ");
+    std::string eYdZ2 = ancillaLock(qubitsPer, "ancillaFunctionSpriteEYdZ2");
+    std::string bX = ancillaLock(qubitsPer, "ancillaFunctionSpriteBX");
+    std::string bY = ancillaLock(qubitsPer, "ancillaFunctionSpriteBY");
+    std::string bY2 = ancillaLock(qubitsPer, "ancillaFunctionSpriteBY2");
+    std::string rem1 = ancillaLock(qubitsPer, "ancillaFunctionSpriteRem1");
+    std::string rem2 = ancillaLock(qubitsPer, "ancillaFunctionSpriteRem2");
+    std::string rem3 = ancillaLock(qubitsPer, "ancillaFunctionSpriteRem3");
+    std::string spriteSize = ancillaLock(qubitsPer, "ancillaFunctionSpriteSize");
+    std::string shouldDraw = ancillaLock(4, "ancillaFunctionSpriteShouldDraw");
+    std::string dYPositive = ancillaLock(1, "ancillaFunctionSpriteDYPositive");
 
-        // dz = diffZ 
-        copy(diffZ, dZ);
-        shiftLeft(dZ, leftShift);
-        neg(dZ);
+    int sizeBits = std::ceil(std::log2(maxSpriteHeight+1));
+    std::string sizeHigh = subreg(spriteSize, 0, qubitsPer-sizeBits);
 
-        // dz2 = diffZ + something
-        copy(dZ, dZ2);
-        subtract(dZ2, spriteWorldHeight*std::pow(2, leftShift));
+    // The function to do the projection, for when it's in front of the player
+    beginSubroutine("projectSprite");
 
         // bX = (eY*dX) / dY + eX
         multiply(dX, eY, eYdX);
@@ -2325,82 +2198,190 @@ void functionRenderSprite(std::string spriteName, std::string xCoord, std::strin
         add(bY2, eZ);
 
         // Check that the coords are valid
-        std::string dYPositive = subreg(shouldDraw, 0, 1);
-        std::string bXNotTooBig = subreg(shouldDraw, 1, 2);
-        std::string bYNotTooBig = subreg(shouldDraw, 2, 3);
-        std::string bXNotTooSmall = subreg(shouldDraw, 3, 4);
-        std::string bYNotTooSmall = subreg(shouldDraw, 4, 5);
-        std::string inYRange = subreg(shouldDraw, 5, 6);
-        flipIfGreaterOrEqualTC(dYPositive, dY, 1);
+        std::string bXNotTooBig = subreg(shouldDraw, 0, 1);
+        std::string bXNotTooSmall = subreg(shouldDraw, 1, 2);
+        std::string bYNotTooSmall = subreg(shouldDraw, 2, 3);
+        std::string sizeNotTooBig = subreg(shouldDraw, 3, 4);
         flipIfLessOrEqualTC(bXNotTooBig, bX, screenWidth-10);
-        //flipIfLessOrEqualTC(bYNotTooBig, bY, screenHeight+10);
-        x(bYNotTooBig);
         flipIfGreaterOrEqualTC(bXNotTooSmall, bX, 10);
         flipIfGreaterOrEqualTC(bYNotTooSmall, bY, 10);
         copyTC(bY, spriteSize);
         subtract(spriteSize, bY2);
-        stopRecording(rec);
-
-        // Draw the correct sprite based on dY
-        //outputReg("spriteName = " + spriteName);
-        //outputReg("dY = ", dY, "denaryTC");
-        //outputReg("bX = ", bX, "denaryTC");
-        //outputReg("bY = ", bY, "denaryTC");
-        //outputReg("bY2 = ", bY2, "denaryTC");
-        //outputReg("spriteSize = ", spriteSize, "denaryTC");
-        //outputReg("shouldDraw = ", shouldDraw, "binary");
-        for (int i = 1; i <= maxSpriteHeight; i++) {
-            flipIfEqual(inYRange, spriteSize, i);
-            callSubroutineIf("drawSprite"+spriteName+"-"+std::to_string(i), shouldDraw);
-            flipIfEqual(inYRange, spriteSize, i);
-        }
-
-        // Uncompute everything
-        uncomputeRecording(rec);
+        flipIfEqual(sizeNotTooBig, sizeHigh, 0);
 
     endSubroutine();
 
-    // Free all of our ancillas
-    ancillaFree(diffX);
-    ancillaFree(diffY);
-    ancillaFree(diffZ);
-    ancillaFree(dX);
-    ancillaFree(dY);
-    ancillaFree(dZ);
-    ancillaFree(dZ2);
-    ancillaFree(diffXCos);
-    ancillaFree(diffXSin);
-    ancillaFree(diffYCos);
-    ancillaFree(diffYSin);
-    ancillaFree(eYdX);
-    ancillaFree(eYdZ);
-    ancillaFree(eYdZ2);
-    ancillaFree(spriteSize);
-    ancillaFree(bX);
-    ancillaFree(bY);
-    ancillaFree(bY2);
-    ancillaFree(rem1);
-    ancillaFree(rem2);
-    ancillaFree(rem3);
-    ancillaFree(shouldDraw);
+    // The function to figure out where it is relative to the player
+    beginSubroutine("locateSprite");
+
+        // diff = a - c
+        copyTC(xCoord, diffX);
+        copyTC(yCoord, diffY);
+        copyTC(zCoord, diffZ);
+        subtract(diffX, "playerX");
+        subtract(diffY, "playerY");
+        subtract(diffZ, "playerZ");
+
+        // dx = diffX * cos(theta) + diffY * sin(theta)
+        multiply(diffX, "cosTheta", dX);
+        multiplyAdd(diffY, "sinTheta", dX);
+        
+        // dy = diffY * cos(theta) - diffX * sin(theta)
+        multiply(diffY, "cosTheta", dY);
+        multiplySubtract(diffX, "sinTheta", dY);
+
+        // dz = diffZ 
+        copy(diffZ, dZ);
+        shiftLeft(dZ, leftShift);
+        neg(dZ);
+
+        // dz2 = diffZ + something
+        copy(dZ, dZ2);
+        subtract(dZ2, spriteWorldHeight*std::pow(2, leftShift));
+
+        // Only draw if it's in front of the player
+        flipIfGreaterOrEqualTC(dYPositive, dY, 1);
+
+    endSubroutine();
+
+}
+
+// Function to render a sprite
+void functionRenderSprite(std::string spriteName) {
+
+    // The functions for drawing each sprite
+    for (int i = 1; i <= maxSpriteHeight; i++) {
+
+        // Check that the sprite exists
+        std::string spriteNamePlusSize = spriteName + "-" + std::to_string(i);
+        if (spriteList.find(spriteNamePlusSize) == spriteList.end()) {
+            std::cout << "Sprite " << spriteNamePlusSize << " not found" << std::endl;
+        }
+        int halfSize = i/2;
+
+        // The inner function for drawing the sprite
+        std::cout << "Creating function for sprite " << spriteNamePlusSize << "         \r" << std::flush;
+        const std::vector<std::vector<bool>>& sprite = spriteList[spriteNamePlusSize];
+        int spriteHeight = 0;
+        for (auto& column : sprite) {
+            spriteHeight = std::max(spriteHeight, int(column.size()));
+        }
+        auto isOn = [&](int xLoc, int yLoc) {
+            return yLoc >= 0 && yLoc < int(sprite[xLoc].size()) && sprite[xLoc][yLoc];
+        };
+
+        // Given which pixels of the pattern should be on, get the qubits (including which blocks are used)
+        int patternStart = qubitList["ancillaFunctionSpritePattern"].start;
+        int patternUsedStart = qubitList["ancillaFunctionSpritePatternUsed"].start;
+        auto patternQubits = [&](const std::function<bool(int)>& shouldBeOn) {
+            std::vector<int> qubits;
+            int lastBlock = -1;
+            for (int k=0; k<int(sprite.size()); k++) {
+                if (shouldBeOn(k)) {
+                    qubits.push_back(patternStart + k);
+                    if (k / spriteBlockSize != lastBlock) {
+                        lastBlock = k / spriteBlockSize;
+                        qubits.push_back(patternUsedStart + lastBlock);
+                    }
+                }
+            }
+            return qubits;
+        };
+        std::vector<int> allColumns = patternQubits([&](int k) {
+            for (int j=0; j<spriteHeight; j++) {
+                if (isOn(k, j)) {
+                    return true;
+                }
+            }
+            return false;
+        });
+
+        beginSubroutine("drawSprite" + spriteName + "-" + std::to_string(i));
+
+            // Figure out where on the screen it is
+            int recSprite = startRecording();
+            copy("ancillaFunctionSpriteBX", "pixelToDrawX");
+            copy("ancillaFunctionSpriteBY2", "pixelToDrawY");
+            subtract("pixelToDrawX", halfSize);
+            callSubroutine("spriteDecodeX");
+            stopRecording(recSprite);
+            int recColumns = startRecording();
+            x(allColumns);
+            callSubroutine("spritePatternToRow");
+            stopRecording(recColumns);
+            callSubroutine("spriteCheckColumns");
+            uncomputeRecording(recColumns);
+
+            // For each row, rather than undoing the previous we just change whatever is different.
+            // The extra row at the end is to undo the final row, which doesn't need drawing
+            for (int j=0; j<=spriteHeight; j++) {
+                std::vector<int> toChange = patternQubits([&](int k) {return isOn(k, j) != isOn(k, j-1);});
+                x(toChange);
+                callSubroutine(j < spriteHeight ? "drawSpriteRow" : "spritePatternToRow");
+                x(toChange);
+            }
+
+            // Uncompute everything
+            subtract("pixelToDrawY", spriteHeight);
+            x(allColumns);
+            callSubroutine("spritePatternToRow");
+            callSubroutineInverse("spriteCheckColumns");
+            callSubroutine("spritePatternToRow");
+            x(allColumns);
+            uncomputeRecording(recSprite);
+
+        endSubroutine();
+    }
+    std::cout << std::endl;
+
+    // The function to pick between them based on the size
+    int sizeBits = std::ceil(std::log2(maxSpriteHeight+1));
+    std::vector<std::vector<int>> sizeLevels;
+    for (int i = qubitList["ancillaFunctionSpriteSize"].end-sizeBits; i < qubitList["ancillaFunctionSpriteSize"].end; i++) {
+        sizeLevels.push_back({i});
+    }
+    functionTree("drawSpriteSized" + spriteName, sizeLevels, [&](int val) {
+        if (val < 1 || val > maxSpriteHeight) {
+            return std::string("");
+        }
+        return "drawSprite" + spriteName + "-" + std::to_string(val);
+    });
+
+    // The main outer function
+    beginSubroutine("renderSprite" + spriteName);
+        callSubroutine("locateSprite");
+        callSubroutineIf("projectSprite", "ancillaFunctionSpriteDYPositive");
+        callSubroutineIf("drawSpriteSized" + spriteName, "ancillaFunctionSpriteShouldDraw");
+        callSubroutineInverseIf("projectSprite", "ancillaFunctionSpriteDYPositive");
+        callSubroutineInverse("locateSprite");
+    endSubroutine();
 
 }
 
 // Given a sprite name and world location, draw it (just flat with scaling)
-void renderSprite(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord) {
-    callSubroutine("renderSprite"+spriteName+xCoord+yCoord+zCoord);
+void renderSprite(std::string spriteName) {
+    callSubroutine("renderSprite" + spriteName);
 }
 
 // Given a sprite name and world location, draw it (just flat with scaling)
-void renderSpriteIf(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::string regToCheck) {
-    callSubroutineIf("renderSprite"+spriteName+xCoord+yCoord+zCoord, regToCheck);
+void renderSpriteIf(std::string spriteName, std::string regToCheck) {
+    callSubroutineIf("renderSprite" + spriteName, regToCheck);
 }
 
 // Create all the functions to render an enemy
 void functionRenderEnemy(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::vector<int> limits) {
 
+    // We're never drawing two sprites at once, or a line and a sprite
+    ancillaRelease("drawLine");
+    ancillaRelease("renderLine");
+    ancillaRelease("renderSprite");
+
+    // Need the general sprite functions if not already defined
+    functionDrawSpriteRow("pixelToDrawX", "pixelToDrawY");
+
     // Start recording the peak ancilla usage
     startPeakAncilla();
+    functionProjectSprite(xCoord, yCoord, zCoord);
 
     // For each non-zero sprite, create a function to draw it
     for (int i=limits[0]; i<=limits[1]; i++) {
@@ -2421,7 +2402,7 @@ void functionRenderEnemy(std::string spriteName, std::string xCoord, std::string
                     }
                 }
                 if (hasOnes) {
-                    functionRenderSprite(fullName, xCoord, yCoord, zCoord);
+                    functionRenderSprite(fullName);
                 }
             }
         }
@@ -2430,18 +2411,20 @@ void functionRenderEnemy(std::string spriteName, std::string xCoord, std::string
     // See how many peak ancillas we used during the function
     int ancillasUsedInFunc = stopPeakAncilla();
     std::cout << "Peak ancillas used in render sprite: " << ancillasUsedInFunc << std::endl;
-    ancillaLock(ancillasUsedInFunc, "ancillaFunctionRenderSprite" + spriteName + xCoord + yCoord + zCoord);
+    ancillaReserve("renderSprite");
+    ancillaReserveAgain("drawLine");
+    ancillaReserveAgain("renderLine");
 
 }
 
 // Given a enemy name and world location, draw it (just flat with scaling)
-void renderEnemy(std::string spriteName, std::string xCoord, std::string yCoord, std::string zCoord, std::string action, std::string frame) {
+void renderEnemy(std::string spriteName, std::string action, std::string frame) {
     std::string ancAction = ancillaLock(1, "ancillaRenderAction");
     std::string ancFrame = ancillaLock(1, "ancillaRenderFrame");
     for (int i=0; i<=maxAction; i++) {
         for (int j=0; j<=maxFrame; j++) {
             std::string fullName = spriteName + "-" + std::to_string(j) + "-" + std::to_string(i);
-            std::string subroutineName = "renderSprite"+fullName+xCoord+yCoord+zCoord;
+            std::string subroutineName = "renderSprite" + fullName;
             if (spriteList.find(fullName+"-60") != spriteList.end() && spriteList[fullName+"-60"].size() > 0 && subroutineNameToIndex.find(subroutineName) != subroutineNameToIndex.end()) {
                 flipIfEqual(ancAction, action, i);
                 flipIfEqual(ancFrame, frame, j);
@@ -2455,12 +2438,149 @@ void renderEnemy(std::string spriteName, std::string xCoord, std::string yCoord,
     ancillaFree(ancFrame);
 }
 
+// Get all of the lines that need drawing for a wall
+std::vector<LineToRender> getWallLines(const Wall& wall) {
+    std::vector<LineToRender> lines;
+    auto addLine = [&](std::vector<int> start, std::vector<int> end) {
+        lines.push_back({start, end});
+    };
+
+    // If it's a door
+    std::string type = wall.type;
+    if (type == "door") {
+
+        // Same base locations
+        std::vector<int> cornerTopLeft = wall.startLoc;
+        std::vector<int> cornerBottomRight = wall.endLoc;
+        std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
+        std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
+        std::string doorRegOpen = "door" + std::to_string(wall.id) + "Open";
+
+        // Top line is the same
+        addLine(cornerTopLeft, cornerTopRight);
+
+        // Diagonal lines and the bottom line are adjusted by the open amount
+        lines.push_back({cornerTopLeft, cornerBottomRight, "", doorRegOpen});
+        lines.push_back({cornerTopRight, cornerBottomLeft, "", doorRegOpen});
+        lines.push_back({cornerBottomLeft, cornerBottomRight, doorRegOpen, doorRegOpen});
+
+    // If it's a line
+    } else if (type == "line") {
+        std::vector<int> corner1 = wall.startLoc;
+        std::vector<int> corner2 = wall.endLoc;
+        addLine(corner1, corner2);
+
+    // If it's a floor with three points (rotated floor)
+    } else if (type == "floor" && wall.startLoc.size() > 3) {
+        std::vector<int> cornerBackRight = wall.endLoc;
+        std::vector<int> cornerFrontLeft = {wall.startLoc[0], wall.startLoc[1], wall.startLoc[2]};
+        std::vector<int> cornerFrontRight = {wall.startLoc[3], wall.startLoc[4], wall.startLoc[5]};
+        std::vector<int> cornerBackLeft(3, 0);
+        cornerBackLeft[0] = cornerFrontLeft[0] + (cornerBackRight[0] - cornerFrontRight[0]);
+        cornerBackLeft[1] = cornerBackRight[1] + (cornerFrontLeft[1] - cornerFrontRight[1]);
+        cornerBackLeft[2] = cornerFrontLeft[2];
+        //std::cout << "cornerFrontLeft = " << cornerFrontLeft[0] << " " << cornerFrontLeft[1] << " " << cornerFrontLeft[2] << std::endl;
+        //std::cout << "cornerFrontRight = " << cornerFrontRight[0] << " " << cornerFrontRight[1] << " " << cornerFrontRight[2] << std::endl;
+        //std::cout << "cornerBackRight = " << cornerBackRight[0] << " " << cornerBackRight[1] << " " << cornerBackRight[2] << std::endl;
+        //std::cout << "cornerBackLeft = " << cornerBackLeft[0] << " " << cornerBackLeft[1] << " " << cornerBackLeft[2] << std::endl;
+        addLine(cornerFrontLeft, cornerFrontRight);
+        addLine(cornerFrontRight, cornerBackRight);
+        addLine(cornerBackRight, cornerBackLeft);
+        addLine(cornerBackLeft, cornerFrontLeft);
+
+    // If it's a floor
+    } else if (type == "floor") {
+        std::vector<int> cornerFrontLeft = wall.startLoc;
+        std::vector<int> cornerBackRight = wall.endLoc;
+        std::vector<int> cornerBackLeft = {cornerFrontLeft[0], cornerBackRight[1], cornerBackRight[2]};
+        std::vector<int> cornerFrontRight = {cornerBackRight[0], cornerFrontLeft[1], cornerFrontLeft[2]};
+        addLine(cornerFrontLeft, cornerFrontRight);
+        addLine(cornerFrontRight, cornerBackRight);
+        addLine(cornerBackRight, cornerBackLeft);
+        addLine(cornerBackLeft, cornerFrontLeft);
+
+    // If it's a button
+    } else if (type == "button") {
+
+        std::vector<int> cornerTopLeft = wall.startLoc;
+        std::vector<int> cornerBottomRight = wall.endLoc;
+        std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
+        std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
+
+        double leftRatio = 0.2;
+        double rightRatio = 0.55;
+        double topRatio = 0.1;
+        double middleRatio = 0.43;
+        std::vector<int> cornerInterior1TopLeft = {roundInt((1-leftRatio)*cornerTopLeft[0] + leftRatio*cornerTopRight[0]), roundInt((1-leftRatio)*cornerTopLeft[1] + leftRatio*cornerTopRight[1]), roundInt((1-topRatio)*cornerTopLeft[2] + topRatio*cornerBottomRight[2])};
+        std::vector<int> cornerInterior1BottomRight = {roundInt((1-rightRatio)*cornerTopLeft[0] + rightRatio*cornerTopRight[0]), roundInt((1-rightRatio)*cornerTopLeft[1] + rightRatio*cornerTopRight[1]), roundInt((1-middleRatio)*cornerTopLeft[2] + middleRatio*cornerBottomRight[2])};
+        std::vector<int> cornerInterior1TopRight = {cornerInterior1BottomRight[0], cornerInterior1BottomRight[1], cornerInterior1TopLeft[2]};
+        std::vector<int> cornerInterior1BottomLeft = {cornerInterior1TopLeft[0], cornerInterior1TopLeft[1], cornerInterior1BottomRight[2]};
+        std::vector<int> cornerInterior2BottomRight = {cornerInterior1BottomRight[0], cornerInterior1BottomRight[1], roundInt(topRatio*cornerTopLeft[2] + (1-topRatio)*cornerBottomRight[2])};
+        std::vector<int> cornerInterior2TopLeft = {cornerInterior1TopLeft[0], cornerInterior1TopLeft[1], roundInt(middleRatio*cornerTopLeft[2] + (1-middleRatio)*cornerBottomRight[2])};
+        std::vector<int> cornerInterior2TopRight = {cornerInterior2BottomRight[0], cornerInterior2BottomRight[1], cornerInterior2TopLeft[2]};
+        std::vector<int> cornerInterior2BottomLeft = {cornerInterior2TopLeft[0], cornerInterior2TopLeft[1], cornerInterior2BottomRight[2]};
+
+        double lineRatio = 0.75;
+        double lineTopRatio = 0.20;
+        std::vector<int> lineTop = {roundInt((1-lineRatio)*cornerTopLeft[0] + lineRatio*cornerTopRight[0]), roundInt((1-lineRatio)*cornerTopLeft[1] + lineRatio*cornerTopRight[1]), roundInt((1-lineTopRatio)*cornerTopLeft[2] + lineTopRatio*cornerBottomRight[2])};
+        std::vector<int> lineBottom = {roundInt((1-lineRatio)*cornerTopLeft[0] + lineRatio*cornerTopRight[0]), roundInt((1-lineRatio)*cornerTopLeft[1] + lineRatio*cornerTopRight[1]), roundInt(lineTopRatio*cornerTopLeft[2] + (1-lineTopRatio)*cornerBottomRight[2])};
+
+        addLine(cornerTopLeft, cornerTopRight);
+        addLine(cornerTopRight, cornerBottomRight);
+        addLine(cornerBottomRight, cornerBottomLeft);
+        addLine(cornerBottomLeft, cornerTopLeft);
+        addLine(cornerInterior1TopLeft, cornerInterior1TopRight);
+        addLine(cornerInterior1TopRight, cornerInterior1BottomRight);
+        addLine(cornerInterior1BottomRight, cornerInterior1BottomLeft);
+        addLine(cornerInterior1BottomLeft, cornerInterior1TopLeft);
+        addLine(cornerInterior2TopLeft, cornerInterior2TopRight);
+        addLine(cornerInterior2TopRight, cornerInterior2BottomRight);
+        addLine(cornerInterior2BottomRight, cornerInterior2BottomLeft);
+        addLine(cornerInterior2BottomLeft, cornerInterior2TopLeft);
+        addLine(lineTop, lineBottom);
+
+    // 3-point wall
+    } else if (wall.startLoc.size() > 3) {
+        std::vector<int> corner1 = wall.startLoc;
+        std::vector<int> corner2 = {wall.startLoc[3], wall.startLoc[4], wall.startLoc[5]};
+        std::vector<int> corner3 = wall.endLoc;
+        if (type == "both") {
+            addLine(corner1, corner2);
+        }
+        addLine(corner2, corner3);
+        addLine(corner1, corner3);
+
+    // If it's a normal wall
+    } else {
+        std::vector<int> cornerTopLeft = wall.startLoc;
+        std::vector<int> cornerBottomRight = wall.endLoc;
+        std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
+        std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
+        addLine(cornerTopLeft, cornerTopRight);
+        addLine(cornerBottomRight, cornerBottomLeft);
+        if (type == "left" || type == "both") {
+            addLine(cornerBottomLeft, cornerTopLeft);
+        }
+        if (type == "right" || type == "both") {
+            addLine(cornerTopRight, cornerBottomRight);
+        }
+    }
+
+    return lines;
+}
+
 // Function that renders a room
 void functionRenderRoom(Room room) {
 
     // Start the function
+    ancillaRelease("renderRoom");
     startPeakAncilla();
     beginSubroutine("renderRoom" + std::to_string(room.id));
+
+        // Get the location of the origin relative to the player, everything is then based on this
+        int recLines = startRecording();
+        startRenderingLines();
+        stopRecording(recLines);
 
         // For each core, split everything
         beginParallel();
@@ -2472,6 +2592,7 @@ void functionRenderRoom(Room room) {
             if (core == numCores-1) {
                 endWall = room.walls.size();
             }
+            std::vector<LineToRender> lines;
             for (int i=startWall; i<endWall; i++) {
 
                 // If not visible, skip it
@@ -2484,162 +2605,13 @@ void functionRenderRoom(Room room) {
                     outputReg("Rendering wall " + std::to_string(room.walls[i]));
                 }
 
-                // If it's a door
-                std::string type = walls[room.walls[i]].type;
-                if (type == "door") {
+                // Add all the lines of this wall
+                std::vector<LineToRender> wallLines = getWallLines(walls[room.walls[i]]);
+                lines.insert(lines.end(), wallLines.begin(), wallLines.end());
 
-                    // Same base locations
-                    std::vector<int> cornerTopLeft = walls[room.walls[i]].startLoc;
-                    std::vector<int> cornerBottomRight = walls[room.walls[i]].endLoc;
-                    std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
-                    std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
-                    std::string doorRegOpen = "door" + std::to_string(room.walls[i]) + "Open";
-
-                    // Top line is the same
-                    renderLine(cornerTopLeft, cornerTopRight);
-
-                    // Diagonal line
-                    int recDiag1 = startRecording();
-                    setValTC("lineXWorldStart", cornerTopLeft[0]);
-                    setValTC("lineYWorldStart", cornerTopLeft[1]);
-                    setValTC("lineZWorldStart", cornerTopLeft[2]);
-                    setValTC("lineXWorldEnd", cornerBottomRight[0]);
-                    setValTC("lineYWorldEnd", cornerBottomRight[1]);
-                    setValTC("lineZWorldEnd", cornerBottomRight[2]);
-                    add("lineZWorldEnd", doorRegOpen);
-                    stopRecording(recDiag1);
-                    callSubroutine("renderLine");
-                    uncomputeRecording(recDiag1);
-
-                    // Diagonal line
-                    int recDiag2 = startRecording();
-                    setValTC("lineXWorldStart", cornerTopRight[0]);
-                    setValTC("lineYWorldStart", cornerTopRight[1]);
-                    setValTC("lineZWorldStart", cornerTopRight[2]);
-                    setValTC("lineXWorldEnd", cornerBottomLeft[0]);
-                    setValTC("lineYWorldEnd", cornerBottomLeft[1]);
-                    setValTC("lineZWorldEnd", cornerBottomLeft[2]);
-                    add("lineZWorldEnd", doorRegOpen);
-                    stopRecording(recDiag2);
-                    callSubroutine("renderLine");
-                    uncomputeRecording(recDiag2);
-
-                    // Bottom and right line are adjusted by the open amount
-                    int rec = startRecording();
-                    setValTC("lineXWorldStart", cornerBottomLeft[0]);
-                    setValTC("lineYWorldStart", cornerBottomLeft[1]);
-                    setValTC("lineZWorldStart", cornerBottomLeft[2]);
-                    setValTC("lineXWorldEnd", cornerBottomRight[0]);
-                    setValTC("lineYWorldEnd", cornerBottomRight[1]);
-                    setValTC("lineZWorldEnd", cornerBottomRight[2]);
-                    add("lineZWorldStart", doorRegOpen);
-                    add("lineZWorldEnd", doorRegOpen);
-                    stopRecording(rec);
-                    callSubroutine("renderLine");
-                    uncomputeRecording(rec);
-
-                // If it's a line
-                } else if (type == "line") {
-                    std::vector<int> corner1 = walls[room.walls[i]].startLoc;
-                    std::vector<int> corner2 = walls[room.walls[i]].endLoc;
-                    renderLine(corner1, corner2);
-
-                // If it's a floor with three points (rotated floor)
-                } else if (type == "floor" && walls[room.walls[i]].startLoc.size() > 3) {
-                    std::vector<int> cornerBackRight = walls[room.walls[i]].endLoc;
-                    std::vector<int> cornerFrontLeft = {walls[room.walls[i]].startLoc[0], walls[room.walls[i]].startLoc[1], walls[room.walls[i]].startLoc[2]};
-                    std::vector<int> cornerFrontRight = {walls[room.walls[i]].startLoc[3], walls[room.walls[i]].startLoc[4], walls[room.walls[i]].startLoc[5]};
-                    std::vector<int> cornerBackLeft(3, 0);
-                    cornerBackLeft[0] = cornerFrontLeft[0] + (cornerBackRight[0] - cornerFrontRight[0]);
-                    cornerBackLeft[1] = cornerBackRight[1] + (cornerFrontLeft[1] - cornerFrontRight[1]);
-                    cornerBackLeft[2] = cornerFrontLeft[2];
-                    //std::cout << "cornerFrontLeft = " << cornerFrontLeft[0] << " " << cornerFrontLeft[1] << " " << cornerFrontLeft[2] << std::endl;
-                    //std::cout << "cornerFrontRight = " << cornerFrontRight[0] << " " << cornerFrontRight[1] << " " << cornerFrontRight[2] << std::endl;
-                    //std::cout << "cornerBackRight = " << cornerBackRight[0] << " " << cornerBackRight[1] << " " << cornerBackRight[2] << std::endl;
-                    //std::cout << "cornerBackLeft = " << cornerBackLeft[0] << " " << cornerBackLeft[1] << " " << cornerBackLeft[2] << std::endl;
-                    renderLine(cornerFrontLeft, cornerFrontRight);
-                    renderLine(cornerFrontRight, cornerBackRight);
-                    renderLine(cornerBackRight, cornerBackLeft);
-                    renderLine(cornerBackLeft, cornerFrontLeft);
-
-                // If it's a floor
-                } else if (type == "floor") {
-                    std::vector<int> cornerFrontLeft = walls[room.walls[i]].startLoc;
-                    std::vector<int> cornerBackRight = walls[room.walls[i]].endLoc;
-                    std::vector<int> cornerBackLeft = {cornerFrontLeft[0], cornerBackRight[1], cornerBackRight[2]};
-                    std::vector<int> cornerFrontRight = {cornerBackRight[0], cornerFrontLeft[1], cornerFrontLeft[2]};
-                    renderLine(cornerFrontLeft, cornerFrontRight);
-                    renderLine(cornerFrontRight, cornerBackRight);
-                    renderLine(cornerBackRight, cornerBackLeft);
-                    renderLine(cornerBackLeft, cornerFrontLeft);
-
-                // If it's a button
-                } else if (type == "button") {
-
-                    std::vector<int> cornerTopLeft = walls[room.walls[i]].startLoc;
-                    std::vector<int> cornerBottomRight = walls[room.walls[i]].endLoc;
-                    std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
-                    std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
-
-                    double leftRatio = 0.2;
-                    double rightRatio = 0.55;
-                    double topRatio = 0.1;
-                    double middleRatio = 0.43;
-                    std::vector<int> cornerInterior1TopLeft = {roundInt((1-leftRatio)*cornerTopLeft[0] + leftRatio*cornerTopRight[0]), roundInt((1-leftRatio)*cornerTopLeft[1] + leftRatio*cornerTopRight[1]), roundInt((1-topRatio)*cornerTopLeft[2] + topRatio*cornerBottomRight[2])};
-                    std::vector<int> cornerInterior1BottomRight = {roundInt((1-rightRatio)*cornerTopLeft[0] + rightRatio*cornerTopRight[0]), roundInt((1-rightRatio)*cornerTopLeft[1] + rightRatio*cornerTopRight[1]), roundInt((1-middleRatio)*cornerTopLeft[2] + middleRatio*cornerBottomRight[2])};
-                    std::vector<int> cornerInterior1TopRight = {cornerInterior1BottomRight[0], cornerInterior1BottomRight[1], cornerInterior1TopLeft[2]};
-                    std::vector<int> cornerInterior1BottomLeft = {cornerInterior1TopLeft[0], cornerInterior1TopLeft[1], cornerInterior1BottomRight[2]};
-                    std::vector<int> cornerInterior2BottomRight = {cornerInterior1BottomRight[0], cornerInterior1BottomRight[1], roundInt(topRatio*cornerTopLeft[2] + (1-topRatio)*cornerBottomRight[2])};
-                    std::vector<int> cornerInterior2TopLeft = {cornerInterior1TopLeft[0], cornerInterior1TopLeft[1], roundInt(middleRatio*cornerTopLeft[2] + (1-middleRatio)*cornerBottomRight[2])};
-                    std::vector<int> cornerInterior2TopRight = {cornerInterior2BottomRight[0], cornerInterior2BottomRight[1], cornerInterior2TopLeft[2]};
-                    std::vector<int> cornerInterior2BottomLeft = {cornerInterior2TopLeft[0], cornerInterior2TopLeft[1], cornerInterior2BottomRight[2]};
-
-                    double lineRatio = 0.75;
-                    double lineTopRatio = 0.20;
-                    std::vector<int> lineTop = {roundInt((1-lineRatio)*cornerTopLeft[0] + lineRatio*cornerTopRight[0]), roundInt((1-lineRatio)*cornerTopLeft[1] + lineRatio*cornerTopRight[1]), roundInt((1-lineTopRatio)*cornerTopLeft[2] + lineTopRatio*cornerBottomRight[2])};
-                    std::vector<int> lineBottom = {roundInt((1-lineRatio)*cornerTopLeft[0] + lineRatio*cornerTopRight[0]), roundInt((1-lineRatio)*cornerTopLeft[1] + lineRatio*cornerTopRight[1]), roundInt(lineTopRatio*cornerTopLeft[2] + (1-lineTopRatio)*cornerBottomRight[2])};
-
-                    renderLine(cornerTopLeft, cornerTopRight);
-                    renderLine(cornerTopRight, cornerBottomRight);
-                    renderLine(cornerBottomRight, cornerBottomLeft);
-                    renderLine(cornerBottomLeft, cornerTopLeft);
-                    renderLine(cornerInterior1TopLeft, cornerInterior1TopRight);
-                    renderLine(cornerInterior1TopRight, cornerInterior1BottomRight);
-                    renderLine(cornerInterior1BottomRight, cornerInterior1BottomLeft);
-                    renderLine(cornerInterior1BottomLeft, cornerInterior1TopLeft);
-                    renderLine(cornerInterior2TopLeft, cornerInterior2TopRight);
-                    renderLine(cornerInterior2TopRight, cornerInterior2BottomRight);
-                    renderLine(cornerInterior2BottomRight, cornerInterior2BottomLeft);
-                    renderLine(cornerInterior2BottomLeft, cornerInterior2TopLeft);
-                    renderLine(lineTop, lineBottom);
-
-                // 3-point wall
-                } else if (walls[room.walls[i]].startLoc.size() > 3) {
-                    std::vector<int> corner1 = walls[room.walls[i]].startLoc;
-                    std::vector<int> corner2 = {walls[room.walls[i]].startLoc[3], walls[room.walls[i]].startLoc[4], walls[room.walls[i]].startLoc[5]};
-                    std::vector<int> corner3 = walls[room.walls[i]].endLoc;
-                    if (type == "both") {
-                        renderLine(corner1, corner2);
-                    }
-                    renderLine(corner2, corner3);
-                    renderLine(corner1, corner3);
-
-                // If it's a normal wall
-                } else {
-                    std::vector<int> cornerTopLeft = walls[room.walls[i]].startLoc;
-                    std::vector<int> cornerBottomRight = walls[room.walls[i]].endLoc;
-                    std::vector<int> cornerBottomLeft = {cornerTopLeft[0], cornerTopLeft[1], cornerBottomRight[2]};
-                    std::vector<int> cornerTopRight = {cornerBottomRight[0], cornerBottomRight[1], cornerTopLeft[2]};
-                    renderLine(cornerTopLeft, cornerTopRight);
-                    renderLine(cornerBottomRight, cornerBottomLeft);
-                    if (type == "left" || type == "both") {
-                        renderLine(cornerBottomLeft, cornerTopLeft);
-                    }
-                    if (type == "right" || type == "both") {
-                        renderLine(cornerTopRight, cornerBottomRight);
-                    }
-                }
             }
+
+            renderLines(lines);
 
             // For each enemy
             if (!simpleRooms) {
@@ -2677,7 +2649,7 @@ void functionRenderRoom(Room room) {
                     stopRecording(rec);
                     //outputReg("Draw action ", "enemyDrawAction");
                     //outputReg("Draw frame ", "enemyDrawFrame");
-                    renderEnemy(enemies[room.enemies[i]].name, "enemyDrawX", "enemyDrawY", "enemyDrawZ", "enemyDrawAction", "enemyDrawFrame");
+                    renderEnemy(enemies[room.enemies[i]].name, "enemyDrawAction", "enemyDrawFrame");
                     uncomputeRecording(rec);
 
                 }
@@ -2701,7 +2673,7 @@ void functionRenderRoom(Room room) {
                     setValTC("enemyDrawZ", zLoc);
                     std::string pickupCollected = "pickup" + std::to_string(room.pickups[i]) + "Collected";
                     x(pickupCollected);
-                    renderSpriteIf(pickupNames[pickups[room.pickups[i]].name], "enemyDrawX", "enemyDrawY", "enemyDrawZ", pickupCollected);
+                    renderSpriteIf(pickupNames[pickups[room.pickups[i]].name], pickupCollected);
                     x(pickupCollected);
                     setValTC("enemyDrawX", xLoc);
                     setValTC("enemyDrawY", yLoc);
@@ -2716,15 +2688,14 @@ void functionRenderRoom(Room room) {
 
         // Finish the parallel block
         endParallel();
+        uncomputeRecording(recLines);
 
     endSubroutine();
 
     // Reserve ancillas
     int ancillasUsedInFunc = stopPeakAncilla();
     std::cout << "Peak ancillas used in render room: " << ancillasUsedInFunc << std::endl;
-    if (ancillasUsedInFunc > 0) {
-        ancillaLock(ancillasUsedInFunc, "ancillaFunctionRenderRoom" + std::to_string(room.id));
-    }
+    ancillaReserve("renderRoom");
 
 }
 

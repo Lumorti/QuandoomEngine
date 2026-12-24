@@ -1,4 +1,5 @@
 #pragma once
+#include "circuit.h"
 #include <vector>
 #include <string>
 #include <math.h>
@@ -6,8 +7,8 @@
 #include <map>
 #include <set>
 
-// Whether to make it QASM compliant
-extern bool qasmCompliant;
+// Whether the circuit should also draw the screen
+extern bool renderOnQubits;
 
 // Whether to optimize gates
 extern bool optimizeGates;
@@ -44,6 +45,7 @@ struct qubitDescription {
 	int max;
     std::vector<bool> used;
 	bool isTC;
+    int signedBits; // if non-zero, only this many bits are used and the rest just repeat the sign
 };
 
 // List of qubits
@@ -113,6 +115,7 @@ extern int qubitsNeeded;
 extern int qubitsToSave;
 extern int nonScreenQubits;
 extern int currentGateCount;
+extern long numGatesRemoved;
 extern int peakAncillaUsed;
 extern int peakAncillaUsedTemp;
 extern int peakAncillaUsedPrev;
@@ -122,6 +125,7 @@ extern bool recordingPeakAncilla;
 extern int screenWidth;
 extern int screenHeight;
 extern int leftShift;
+extern int leftShiftSmall;
 extern int qubitsPer;
 extern int fov;
 extern int maxSpriteHeight;
@@ -155,15 +159,14 @@ extern std::map<std::string, std::string> pickupNames;
 extern std::map<std::string, std::vector<int>> framesPerAction;
 
 // Globals for storing the instructions
-extern std::vector<std::string> output;
+extern Circuit output;
 extern std::vector<std::pair<int, int>> recordings;
 
 // Globals for subroutine handling
 extern int currentSubroutineStart;
 extern std::unordered_map<std::string, int> subroutineNameToIndex;
-extern std::vector<std::vector<std::string>> subroutineLines;
-extern std::vector<std::string> subroutineCallString;
-extern std::vector<std::vector<int>> subroutineQubits;
+extern std::vector<Circuit> subroutines;
+extern std::vector<std::string> subroutineNames;
 
 // Globals for parallel handling
 extern int parallelStart;

@@ -29,7 +29,7 @@ void outputReg(std::string text, std::string registerName, std::string mode) {
     for (size_t i = 0; i < valsToWrite.size(); i++) {
         gateName += " q[" + std::to_string(valsToWrite[i]) + "]";
     }
-	output.push_back(gateName + ";");
+	output.addText(gateName + ";");
 }
 
 // Output all the values of the ancillas at the current moment
@@ -60,7 +60,7 @@ void outputAll(std::string text, std::string mode) {
 
 // Add a comment to the output
 void comment(std::string comment) {
-    output.push_back("# " + comment);
+    output.addText("# " + comment);
 }
 
 // After a section of code, output the number of gates used
@@ -70,131 +70,20 @@ void finishSection(std::string name) {
     currentGateCount = gateCount;
 }
 
-// Read the output lines in the same way as the simulator
-std::vector<int> extractInfo(std::string line) {
-    std::vector<int> qubits = {0};
-    if (line[0] == 'x' || line[0] == 'c') {
-        std::string currentNum = "";
-        for (size_t i = 0; i < line.size(); i++) {
-            if (line[i] >= '0' && line[i] <= '9') {currentNum += line[i];}
-            else if (line[i] == 'c') {qubits[0]++;}
-            else if ((line[i] == ']' || line[i] == ' ' || line[i] == ';') && currentNum != "") {
-                qubits.push_back(std::stoi(currentNum));
-                currentNum = "";
-            }
-        }
-    }
-    return qubits;
-}
-
-// Check for similar gates that can be combined or removed
+// Combine and remove gates in the main circuit (subroutines are done as they are created)
 void optimize() {
-
-    // Optimizing each function
-    int gatesProcessed = 0;
-    int gatesRemoved = 0;
-    for (size_t l = 0; l < subroutineLines.size(); l++) {
-        std::cout << "Optimizing function " << l << " / " << subroutineLines.size() << "...         \r" << std::flush;
-        bool inParallel = false;
-        for (int i = 1; i < int(subroutineLines[l].size())-2; i++) {
-
-            // Ignore parallel sections
-            if (subroutineLines[l][i].size() >= 2 && subroutineLines[l][i][1] == 'j') {
-                inParallel = true;
-            }
-            if (subroutineLines[l][i].size() >= 2 && subroutineLines[l][i][1] == 'w') {
-                inParallel = false;
-            }
-            if (inParallel) {
-                continue;
-            }
-            
-            // Parse the same as the simulator
-            std::vector<int> qubitsThis = extractInfo(subroutineLines[l][i]);
-            std::vector<int> qubitsNext = extractInfo(subroutineLines[l][i+1]);
-
-            // If they have the same number of controls
-            if (qubitsThis.size() > 1 && qubitsNext.size() > 1 && qubitsThis[0] == qubitsNext[0]) {
-
-                // Check if the have the same controls
-                bool allSame = true;
-                for (int j = 1; j < 1+qubitsThis[0]; j++) {
-                    if (qubitsThis[j] != qubitsNext[j]) {
-                        allSame = false;
-                        break;
-                    }
-                }
-
-                // If so, combine the targets
-                if (allSame) {
-                    std::vector<int> combined = qubitsThis;
-                    for (size_t j = 1+qubitsThis[0]; j < qubitsNext.size(); j++) {
-                        auto loc = std::find(combined.begin()+1+qubitsThis[0], combined.end(), qubitsNext[j]);
-                        if (loc == combined.end()) {
-                            combined.push_back(qubitsNext[j]);
-                        } else {
-                            combined.erase(loc);
-                        }
-                    }
-
-                    // If it's non-trivial, output the new line
-                    if (combined.size() > 1 && int(combined.size()) > combined[0]+1) {
-                        bool lineContainsBracket = std::find(subroutineLines[l][i].begin(), subroutineLines[l][i].end(), '[') != subroutineLines[l][i].end();
-                        std::string newLine = "x";
-                        for (int j = 0; j < combined[0]; j++) {
-                            newLine = "ctrl @ " + newLine;
-                        }
-                        if (lineContainsBracket) {
-                            for (size_t j = 1; j < combined.size(); j++) {
-                                newLine += " q[" + std::to_string(combined[j]) + "]";
-                                if (j < combined.size()-1) {
-                                    newLine += ",";
-                                }
-                            }
-                        } else {
-                            for (size_t j = 1; j < combined.size(); j++) {
-                                newLine += " q" + std::to_string(combined[j]);
-                                if (j < combined.size()-1) {
-                                    newLine += ",";
-                                }
-                            }
-                        }
-                        newLine += ";";
-                        subroutineLines[l][i] = newLine;
-                        subroutineLines[l].erase(subroutineLines[l].begin()+i+1);
-                        i--;
-                        gatesRemoved++;
-
-                    // If it's trivial, remove both lines
-                    } else {
-                        subroutineLines[l].erase(subroutineLines[l].begin()+i, subroutineLines[l].begin()+i+2);
-                        gatesRemoved += 2;
-                        i -= 2;
-
-                    }
-
-                }
-
-            }
-
-            // Keep track of the total number of gates processed
-            gatesProcessed++;
-
-        }
-    }
-    std::cout << std::endl;
-
-    // Output how good the reduction was
-    std::cout << "Num gates removed: " << gatesRemoved << std::endl;
-    std::cout << "As percentage: " << float(gatesRemoved) / float(gatesProcessed) * 100 << "%" << std::endl;
-
+    numGatesRemoved += optimizeCircuit(output);
+    std::cout << "Num gates removed: " << numGatesRemoved << std::endl;
 }
 
 // Write the output to a file
 int writeCircuit(std::string filename) {
 
     // Ensure all ancilla are freed
+    int numReservedGroups = getNumAncillaUsed();
+    ancillaReleaseAll();
     int numInUse = getNumAncillaUsed();
+    numReservedGroups -= numInUse;
     int numReservedFunctions = 0;
     for (auto const& [name, val] : qubitList) {
         if (name.substr(0, 15) == "ancillaFunction") {
@@ -205,7 +94,7 @@ int writeCircuit(std::string filename) {
         }
     }
     std::cout << "Ancilla qubits still in use: " << numInUse << std::endl;
-    std::cout << "Ancilla qubits reserved for functions: " << numReservedFunctions << std::endl;
+    std::cout << "Ancilla qubits reserved for functions: " << numReservedFunctions + numReservedGroups << std::endl;
     if (numInUse - numReservedFunctions > 0) {
         std::cout << "ERROR: Ancillas not all freed" << std::endl;
         printAncillas();
@@ -230,20 +119,20 @@ int writeCircuit(std::string filename) {
                 continue;
             }
         }
-        if (subroutineLines[val].size() > 0) {
-            std::cout << "Subroutine G" << val << " (" << name << ") has " << subroutineLines[val].size() << " lines" << std::endl;
+        if (subroutines[val].size() > 0) {
+            std::cout << "Subroutine G" << val << " (" << name << ") has " << subroutines[val].size() << " lines" << std::endl;
         }
     }
     std::cout << "--------------------------------" << std::endl;
 	std::cout << "Total qubits: " << qubitsNeeded << "\n";
-	std::cout << "Total qubits (no screen): " << qubitsNeeded - (320*200) << "\n";
+	std::cout << "Total qubits (no screen): " << nonScreenQubits << "\n";
 	std::cout << "Total gate count: " << gateCount << "\n";
     std::cout << "Num garbage used: " << countUsed("garbage") << "\n";
 	std::cout << "Peak ancilla use: " << peakAncillaUsed << "\n";
     std::cout << "--------------------------------" << std::endl;
     int numLines = 0;
-    for (size_t i=0; i<subroutineLines.size(); i++) {
-        numLines += subroutineLines[i].size();
+    for (size_t i=0; i<subroutines.size(); i++) {
+        numLines += subroutines[i].size();
     }
     numLines += output.size();
     std::cout << "Writing file with " << numLines << " lines" << std::endl;
@@ -251,28 +140,46 @@ int writeCircuit(std::string filename) {
     std::cout << "--------------------------------" << std::endl;
 
     // Write the file
-    std::string filedata = "";
-    filedata += "#q total[" + std::to_string(qubitsNeeded) + "] saved[" + std::to_string(qubitsToSave) + "] nonScreen[" + std::to_string(qubitsNeeded - (320*200)) + "] screen[320][200] cores[" + std::to_string(numCores) + "]\n";
-    if (qasmCompliant) {
-        filedata += "# To make this file QASM-compliant, replace all \"ALLQUBITS\" with q[0] q[1] q[2] ... q[" + std::to_string(qubitsNeeded) + "]\n";
+    FILE* file = fopen(filename.c_str(), "w");
+    if (file == NULL) {
+        std::cout << "ERROR: Could not open " << filename << " for writing" << std::endl;
+        return 1;
     }
-    filedata += "OPENQASM 3.0;\n";
-    filedata += "qreg q[" + std::to_string(qubitsNeeded) + "];\n";
-    for (size_t i=0; i<subroutineLines.size(); i++) {
-        if (subroutineLines[i].size() > 2) {
-            for (size_t j = 0; j < subroutineLines[i].size(); j++) {
-                filedata += subroutineLines[i][j] + "\n";
-            }
+    std::vector<char> buffer(1 << 20);
+    setvbuf(file, buffer.data(), _IOFBF, buffer.size());
+    fprintf(file, "#q total[%d] saved[%d] nonScreen[%d] screen[%d][%d] cores[%d]\n", qubitsNeeded, qubitsToSave, nonScreenQubits, screenWidth, screenHeight, numCores);
+
+    // The type, so that it can't be run with the wrong simulator, then where each register is
+    std::string type = renderOnQubits ? "full" : "partial";
+    fprintf(file, "#m %s (this circuit should be run using ./run_%s)\n", type.c_str(), type.c_str());
+    std::vector<std::string> registerNames = {"frameCounter"};
+    for (auto const& [name, val] : qubitList) {
+        if (name.substr(0, 7) != "ancilla" && name.substr(0, 3) != "sub" && name.substr(0, 12) != "frameCounter" && val.saved) {
+            registerNames.push_back(name);
         }
     }
-    for (size_t i = 0; i < output.size(); i++) {
-        if (output[i].size() > 0) {
-            filedata += output[i] + "\n";
+    std::sort(registerNames.begin(), registerNames.end());
+    for (auto const& name : registerNames) {
+        fprintf(file, "#r %s start[%d] end[%d] offset[%d]\n", name.c_str(), qubitList[name].start, qubitList[name].end, qubitList[name].offset);
+    }
+
+    fprintf(file, "# To make this file QASM-compliant, replace all \"ALLQUBITS\" with q[0] q[1] q[2] ... q[%d]\n", qubitsNeeded);
+    fprintf(file, "OPENQASM 3.0;\n");
+    fprintf(file, "qreg q[%d];\n", qubitsNeeded);
+    for (size_t i = 0; i < subroutines.size(); i++) {
+        if (subroutines[i].size() > 0) {
+            fprintf(file, "gate G%d ALLQUBITS {\n", int(i));
+            writeGates(file, subroutines[i], true);
+            fprintf(file, "}\n");
         }
     }
-	std::ofstream file(filename);
-    file << filedata;
-	file.close();
+    writeGates(file, output, false);
+    bool writeFailed = ferror(file);
+    writeFailed = (fclose(file) != 0) || writeFailed;
+    if (writeFailed) {
+        std::cout << "ERROR: Could not write all of " << filename << ", is the disk full?" << std::endl;
+        return 1;
+    }
 
     return 0;
 
@@ -289,7 +196,7 @@ void beginParallel() {
 
     // Add a placeholder for the jump gates
     for (int i = 0; i < numCores; i++) {
-        output.push_back("#js");
+        output.add(GATE_JUMP, {}, {i+1, -1});
     }
 
     sectionStarts = {int(output.size())};
@@ -303,7 +210,7 @@ void sectionParallel() {
     }
 
     // Make a note of this location
-    output.push_back("#je");
+    output.add(GATE_JUMP, {}, {int(sectionStarts.size()), -1});
     sectionStarts.push_back(output.size());
     
 }
@@ -327,21 +234,12 @@ void endParallel() {
 
     // Go back and fill in the jump gates
     for (int i = 0; i < numCores; i++) {
-        if (output[parallelStart+i] != "#js") {
-            std::cout << "ERROR: Jump gate already filled" << std::endl;
-        }
-        output[parallelStart+i] = "#j " + std::to_string(i+1) + " " + std::to_string(sectionStarts[i]-parallelStart-i-1) + " ";
+        output.setTarget(parallelStart+i, 1, sectionStarts[i]-parallelStart-i-1);
+        output.setTarget(sectionStarts[i+1]-1, 1, parallelEnd-sectionStarts[i+1]);
     }
-    for (int i = 0; i < numCores-1; i++) {
-        if (output[sectionStarts[i+1]-1] != "#je") {
-            std::cout << "ERROR: End gate already filled" << std::endl;
-        }
-        output[sectionStarts[i+1]-1] = "#j " + std::to_string(i+1) + " " + std::to_string(parallelEnd-sectionStarts[i+1]) + " ";
-    }
-    output[parallelEnd-1] = "#j " + std::to_string(numCores) + " " + std::to_string(0) + " ";
 
     // Add a barrier to ensure all cores are synced at the end
-    output.push_back("#w");
+    output.add(GATE_WAIT, {}, {});
     
 }
 
@@ -367,109 +265,58 @@ void endMainOnly() {
 // Check for functions that are never called
 void checkForUnusedFunctions() {
     std::cout << "Checking for unused functions..." << std::endl;
-    std::set<int> usedFunctions;
-
-    // Go through main looking for calls
-    for (size_t i = 0; i < output.size(); i++) {
-        for (size_t j = 0; j < output[i].size(); j++) {
-            if (output[i][j] == 'G') {
-                std::string funcName = "";
-                for (size_t k = j+1; k < output[i].size(); k++) {
-                    if (output[i][k] == ' ' || output[i][k] == ']') {
-                        break;
-                    }
-                    funcName += output[i][k];
-                }
-                usedFunctions.insert(std::stoi(funcName));
+    std::vector<bool> used(subroutines.size(), false);
+    auto checkCircuit = [&](const Circuit& circuit) {
+        for (size_t i = 0; i < circuit.size(); i++) {
+            GateView gate = circuit.get(i);
+            if (gate.type == GATE_CALL) {
+                used[gate.targets[0]] = true;
             }
         }
+    };
+    checkCircuit(output);
+    for (auto& subroutine : subroutines) {
+        checkCircuit(subroutine);
     }
-
-    // Go through all functions looking for calls
-    for (size_t i = 0; i < subroutineLines.size(); i++) {
-        for (size_t j = 0; j < subroutineLines[i].size(); j++) {
-            for (size_t k = 0; k < subroutineLines[i][j].size(); k++) {
-                if (subroutineLines[i][j][k] == 'G') {
-                    std::string funcName = "";
-                    for (size_t l = k+1; l < subroutineLines[i][j].size(); l++) {
-                        if (subroutineLines[i][j][l] == ' ' || subroutineLines[i][j][l] == ']') {
-                            break;
-                        }
-                        funcName += subroutineLines[i][j][l];
-                    }
-                    usedFunctions.insert(std::stoi(funcName));
-                }
-            }
+    for (size_t i = 0; i < subroutines.size(); i++) {
+        if (subroutines[i].size() > 0 && !used[i]) {
+            std::cout << "Warning - function " << subroutineNames[i] << " is never called (size " << subroutines[i].size() << ")" << std::endl;
         }
     }
-
-    // Go through all functions and check if they are used
-    for (auto const& [name, val] : subroutineNameToIndex) {
-        if (subroutineLines[val].size() > 0 && usedFunctions.find(val) == usedFunctions.end()) {
-            std::cout << "Warning - function " << name << " is never called (size " << subroutineLines[val].size() << ")" << std::endl;
-        }
-    }
-
 }
 
 // Check for unused qubits
 void checkForUnusedQubits() {
     std::cout << "Checking for unused qubits..." << std::endl;
-    std::set<int> usedQubits;
-
-    // Go through main looking for qubits
-    for (size_t i = 0; i < output.size(); i++) {
-        for (size_t j = 0; j < output[i].size(); j++) {
-            if (output[i][j] == 'q') {
-                std::string qubitName = "";
-                for (size_t k = j+1; k < output[i].size(); k++) {
-                    if (output[i][k] == ' ' || output[i][k] == ']') {
-                        break;
-                    }
-                    if (output[i][k] != '[') {
-                        qubitName += output[i][k];
-                    }
+    std::vector<bool> used(qubitsNeeded, false);
+    auto checkCircuit = [&](const Circuit& circuit) {
+        for (size_t i = 0; i < circuit.size(); i++) {
+            GateView gate = circuit.get(i);
+            if (gate.type == GATE_X || gate.type == GATE_H || gate.type == GATE_CALL) {
+                for (int j = 0; j < gate.numControls; j++) {
+                    used[gate.controls[j]] = true;
                 }
-                usedQubits.insert(std::stoi(qubitName));
             }
-        }
-    }
-
-    // Go through all functions looking for qubits
-    for (size_t i = 0; i < subroutineLines.size(); i++) {
-        for (size_t j = 0; j < subroutineLines[i].size(); j++) {
-            for (size_t k = 0; k < subroutineLines[i][j].size(); k++) {
-                if (subroutineLines[i][j][k] == 'q') {
-                    std::string qubitName = "";
-                    for (size_t l = k+1; l < subroutineLines[i][j].size(); l++) {
-                        if (subroutineLines[i][j][l] == ' ' || subroutineLines[i][j][l] == ']') {
-                            break;
-                        }
-                        if (subroutineLines[i][j][l] != '[') {
-                            qubitName += subroutineLines[i][j][l];
-                        }
-                    }
-                    usedQubits.insert(std::stoi(qubitName));
+            if (gate.type == GATE_X || gate.type == GATE_H) {
+                for (int j = 0; j < gate.numTargets; j++) {
+                    used[gate.targets[j]] = true;
                 }
             }
         }
+    };
+    checkCircuit(output);
+    for (auto& subroutine : subroutines) {
+        checkCircuit(subroutine);
     }
-
-    // Go through all qubits and check if they are used
     for (auto const& [name, val] : qubitList) {
-        if (name.find("frameCounter") != std::string::npos) {
+        if (name.find("frameCounter") != std::string::npos || name.find("sub") == 0) {
             continue;
         }
-        if (name.find("subreg") != std::string::npos) {
-            continue;
-        }
-        if (usedQubits.find(val.start) == usedQubits.end()) {
+        if (!used[val.start]) {
             std::cout << "Warning - start of reg " << name << " is never used" << std::endl;
         }
-        if (usedQubits.find(val.end-1) == usedQubits.end()) {
+        if (!used[val.end-1]) {
             std::cout << "Warning - end of reg " << name << " is never used" << std::endl;
         }
     }
-
 }
-
