@@ -55,9 +55,9 @@ int main(int argc, char** argv) {
     const Uint8* keystates = SDL_GetKeyboardState(NULL);
     const std::vector<int> keys = {SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP,
                                    SDL_SCANCODE_DOWN, SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT,
-                                   SDL_SCANCODE_LCTRL, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3};
+                                   SDL_SCANCODE_LCTRL, SDL_SCANCODE_1, SDL_SCANCODE_2};
     const std::vector<std::string> inputs = {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace",
-                                             "inputAlt", "inputCtrl", "input1", "input2", "input3"};
+                                             "inputAlt", "inputCtrl", "input1", "input2"};
 
     // Find the qubit for each input, not all circuits have all of them. Older circuits don't say where 
     // anything is, but for those the inputs are always the first qubits

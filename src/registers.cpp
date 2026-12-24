@@ -78,12 +78,8 @@ void initQubitList() {
     int maxShells = totalFromPickups({{"shells", 10}});
     int healthLoss = maxDamagePerFrame(&EnemyType::damage);
     int armorLoss = std::max(1, maxDamagePerFrame(&EnemyType::damageToArmor));
-    bool shotgunExists = false;
     int maxX = 0;
     int maxY = 0;
-    for (auto& pickup : pickups) {
-        shotgunExists = shotgunExists || pickup.name == "shotgun";
-    }
     for (auto& room : level) {
         maxBullets += 5*room.enemies.size();
         maxX = std::max(maxX, room.maxX);
@@ -113,7 +109,7 @@ void initQubitList() {
         {"armor",            {.saved = true, .amount = qubitsToStore(maxArmor+armorLoss), .buffer = 0, .offset = 0, .min = 0, .max = 200}},
         {"ammoBullets",      {.saved = true, .amount = qubitsToStore(maxBullets), .buffer = 0, .offset = 50, .min = 0, .max = 200}},
         {"ammoShells",       {.saved = true, .amount = qubitsToStore(maxShells), .buffer = 0, .offset = 0, .min = 0, .max = 50}},
-        {"currentWeapon",    {.saved = true, .amount = shotgunExists ? 2 : 1, .buffer = 0, .offset = 1, .min = 0, .max = 2}},
+        {"currentWeapon",    {.saved = true, .amount = 1, .buffer = 0, .offset = 1, .min = 0, .max = 2}},
         {"playerX",          {.saved = true, .amount = qubitsX, .buffer = 0, .offset = playerStartX}},
         {"playerY",          {.saved = true, .amount = qubitsY, .buffer = 0, .offset = playerStartY}},
         {"playerAngle",      {.saved = true, .amount = 9, .buffer = 0, .offset = playerStartAngle}}, // never 0!
@@ -139,12 +135,6 @@ void initQubitList() {
         {"garbage",          {.saved = false, .amount = renderOnQubits ? screenWidth : partialGarbage, .buffer = 0}},
 
     };
-
-    // Everything that's only needed if there's a shotgun in the level
-    if (shotgunExists) {
-        qubitList["input3"] = {.saved = true, .amount = 1, .buffer = 0};
-        qubitList["hasShotgun"] = {.saved = true, .amount = 1, .buffer = 0};
-    }
 
     // Everything that's only needed for drawing
     if (renderOnQubits) {
@@ -259,10 +249,8 @@ void initQubitList() {
 
 	// Get the list of keys
 	std::vector<std::string> keys;
-	for (std::string name : {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace", "inputAlt", "inputCtrl", "input1", "input2", "input3"}) {
-		if (hasRegister(name)) {
-			keys.push_back(name);
-		}
+	for (std::string name : {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace", "inputAlt", "inputCtrl", "input1", "input2"}) {
+		keys.push_back(name);
 	}
 	for (auto& [key, value] : qubitList) {
 		if (key.substr(0, 5) != "input" && key.substr(0, 6) != "output") {

@@ -244,36 +244,17 @@ int main(int argc, char** argv) {
         // Change weapon
         std::string shouldClear = ancillaLock(1, "ancillaShouldClearWeapon");
         std::string switchToPistol = ancillaLock(1, "ancillaSwitchToPistol");
-        std::string ancillaBinaryShotgun = "";
-        std::string switchToShotgun = "";
         int recWeapon = startRecording();
         x("input1");
         flipIfAnd(switchToPistol, {"input1", "input2"});
         x("input1");
-        if (hasRegister("hasShotgun")) {
-            ancillaBinaryShotgun = ancillaLock(1, "ancillaBinaryShotgun");
-            switchToShotgun = ancillaLock(1, "ancillaSwitchToShotgun");
-            flipIfAnd(ancillaBinaryShotgun, {"hasShotgun", "input3"});
-            x(std::vector<std::string>{"input1", "input2"});
-            flipIfAnd(switchToShotgun, {"input1", "input2", ancillaBinaryShotgun});
-            x(std::vector<std::string>{"input1", "input2"});
-            flipIfOr(shouldClear, {"input1", "input2", ancillaBinaryShotgun});
-        } else {
-            flipIfOr(shouldClear, {"input1", "input2"});
-        }
+        flipIfOr(shouldClear, {"input1", "input2"});
         stopRecording(recWeapon);
         clearIf("currentWeapon", shouldClear);
         setValIf("currentWeapon", 1, switchToPistol);
-        if (hasRegister("hasShotgun")) {
-            setValIf("currentWeapon", 2, switchToShotgun);
-        }
         uncomputeRecording(recWeapon);
         ancillaFree(shouldClear);
         ancillaFree(switchToPistol);
-        if (hasRegister("hasShotgun")) {
-            ancillaFree(ancillaBinaryShotgun);
-            ancillaFree(switchToShotgun);
-        }
         finishSection("weapon swapping");
 
         // If we shot, start the animation

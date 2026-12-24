@@ -52,7 +52,7 @@ int spriteWorldHeight = 40;
 int pickupDistance = 35;
 int enemyCollisionDistance = 35;
 int doorQubits = 16;
-int partialAncillas = 39; // for the partial version these two are exactly as many as needed,
+int partialAncillas = 38; // for the partial version these two are exactly as many as needed,
 int partialGarbage = 29;  // if changing the level or logic they might need increasing
 int renderDistance = 700;
 int turnSpeed = 4;
@@ -156,8 +156,7 @@ std::map<std::string, EnemyType> enemyTypes = {
 // How many frames per action in the enemy spritesheet (multiples of 2)
 std::map<std::string, std::vector<int>> framesPerAction = {
     {"zombieman", {2, 4, 4, 4, 2, 2, 4}},
-    {"imp", {2, 4, 4, 4, 2, 2, 4}},
-    {"shotgunguy", {2, 4, 4, 4, 2, 2, 4}}
+    {"imp", {2, 4, 4, 4, 2, 2, 4}}
 };
 
 // ------------------------------------------

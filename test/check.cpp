@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
         {1908, 2574, 1673, 2227}, {2575, 2985, 1616, 1865}, {2722, 3277, 1021, 1630},
         {2862, 2998, 774, 1020}, {2686, 3178, 343, 773}, {2833, 3013, 153, 342}
     };
-    std::vector<std::string> inputs = {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace", "inputAlt", "inputCtrl", "input1", "input2", "input3"};
+    std::vector<std::string> inputs = {"inputLeft", "inputRight", "inputUp", "inputDown", "inputSpace", "inputAlt", "inputCtrl", "input1", "input2"};
 
     // Run all the scenarios, the last few being the intro, death and ending screens
     int numScenarios = rooms.size()*perRoom + 6;

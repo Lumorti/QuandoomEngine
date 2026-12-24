@@ -285,7 +285,8 @@ static void flipIfFacingEnemy(std::string regToFlip, int id) {
 
     // If the enemy is dX to the side and dY away, then it appears at (eY*dX)/dY on the screen. We want 
     // to know if this is between two limits, but rather than dividing we can multiply everything by 
-    // dY, as long as we account for its sign. The limits here are both exclusive
+    // dY, which is negative for anything in front of the player. Anything behind them can never be on 
+    // the correct side of both limits, so there's no need to check that separately
     float fovRad = fov * (M_PI / 180.0);
     int eX = 10 + screenWidth / 2;
     int eY = screenWidth / (2*std::tan(fovRad/2));
@@ -301,8 +302,7 @@ static void flipIfFacingEnemy(std::string regToFlip, int id) {
         trig = ancillaLock(trigBits, "trig");
     }
     std::string total = ancillaLock(totalBits, "total");
-    std::string isPositive = subreg(total, 0, 1);
-    std::string dYSign = ancillaLock(1, "dYSign");
+    std::string totalIsNeg = subreg(total, 0, 1);
     std::string firstGood = ancillaLock(1, "firstGood");
     auto withTrig = [&](bool isCos, const std::function<void(std::string)>& func) {
         if (trig == "") {
@@ -330,28 +330,22 @@ static void flipIfFacingEnemy(std::string regToFlip, int id) {
         withTrig(!cosFirst, cosFirst ? std::function<void(std::string)>(sinPart) : cosPart);
     };
 
-    // First just the sign of dY
+    // First check that eY*dX - lowerLimit*dY <= 0, starting from minus one so that zero is included
+    // (i.e. when both are at the same location)
     int rec = startRecording();
     subtractEnemyLoc(id);
-    addToTotal(0, 1, true);
-    flipIf(dYSign, isPositive);
+    x(total);
+    addToTotal(eY, -lowerLimit, true);
+    flipIf(firstGood, totalIsNeg);
 
-    // Then see if eY*dX - lowerLimit*dY has the same sign
-    addToTotal(eY, -lowerLimit - 1, false);
-    x(firstGood);
-    flipIf(firstGood, isPositive);
-    flipIf(firstGood, dYSign);
-
-    // Then see if eY*dX - upperLimit*dY has the opposite sign, with zero also being fine if dY is 
-    // positive (i.e. when both are at the same location)
-    addToTotal(0, lowerLimit - upperLimit, true);
-    subtract(total, 1);
-    flipIf(isPositive, dYSign);
+    // Then check that eY*dX - upperLimit*dY >= 0
+    addToTotal(0, lowerLimit - upperLimit, false);
+    add(total, 1);
+    x(totalIsNeg);
     stopRecording(rec);
-    flipIfAnd(regToFlip, {firstGood, isPositive});
+    flipIfAnd(regToFlip, {firstGood, totalIsNeg});
     uncomputeRecording(rec);
     ancillaFree(firstGood);
-    ancillaFree(dYSign);
     ancillaFree(total);
     if (trig != "") {
         ancillaFree(trig);
@@ -753,11 +747,6 @@ static void pickupLogic(const Room& room) {
             // Shells
             } else if (pickup.name == "shells") {
                 addIf("ammoShells", 10, pickedUpReady);
-
-            // Shotgun
-            } else if (pickup.name == "shotgun") {
-                clearIf("hasShotgun", pickedUpReady);
-                flipIf("hasShotgun", pickedUpReady);
 
             // Just in case
             } else {
